@@ -1,41 +1,12 @@
 import multer from 'multer';
-import path from 'path';
-import fs from 'fs';
+import { uploadToCloudinary } from '../utils/cloudinary.js';
 
-// For Vercel/serverless environments, use memory storage
-// For local development, use disk storage
-const uploadDir = 'uploads';
-
-let storage;
-if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
-  // Use memory storage in production/Vercel (we'll convert to base64 and store in DB)
-  storage = multer.memoryStorage();
-  console.log('📍 Using memory storage (production) - will store as base64');
-} else {
-  // Use disk storage in development
-  try {
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-    storage = multer.diskStorage({
-      destination: (req, file, cb) => {
-        cb(null, uploadDir);
-      },
-      filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
-      }
-    });
-    console.log('📍 Using disk storage (development)');
-  } catch (err) {
-    console.warn('Warning: Could not create uploads directory, using memory storage:', err);
-    storage = multer.memoryStorage();
-  }
-}
+// Always use memory storage — works in both Vercel serverless and local dev.
+// Files are uploaded to Cloudinary from the route handler after validation.
+const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
   const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-  
   if (allowedMimes.includes(file.mimetype)) {
     cb(null, true);
   } else {
@@ -44,31 +15,41 @@ const fileFilter = (req, file, cb) => {
 };
 
 const upload = multer({
-  storage: storage,
-  fileFilter: fileFilter,
+  storage,
+  fileFilter,
   limits: {
-    fileSize: 10 * 1024 * 1024, // 10MB limit for individual files
-    fieldSize: 50 * 1024 * 1024, // 50MB limit for form fields (to handle large team data with base64 avatars)
-    fieldNameSize: 100
-  }
+    fileSize: 10 * 1024 * 1024,       // 10 MB per file
+    fieldSize: 10 * 1024 * 1024,      // 10 MB per field (form text)
+    fieldNameSize: 100,
+  },
 });
 
-// Helper function to convert file to base64 data URL
-export const fileToDataUrl = (file) => {
+/**
+ * Upload an array of multer file objects to Cloudinary.
+ * @param {Express.Multer.File[]} files - Files from req.files (memoryStorage)
+ * @param {string} folder - Cloudinary folder path, e.g. "smarthub/projects"
+ * @returns {Promise<Array<{url: string, publicId: string}>>}
+ */
+export const uploadFilesToCloudinary = async (files, folder = 'smarthub') => {
+  if (!files || files.length === 0) return [];
+  const uploads = files.map((file) =>
+    uploadToCloudinary(file.buffer, {
+      folder,
+      resource_type: 'image',
+    })
+  );
+  return Promise.all(uploads);
+};
+
+/**
+ * Upload a single multer file object to Cloudinary.
+ * @param {Express.Multer.File} file
+ * @param {string} folder
+ * @returns {Promise<{url: string, publicId: string}|null>}
+ */
+export const uploadFileToCloudinary = async (file, folder = 'smarthub') => {
   if (!file) return null;
-  
-  // If it has a buffer (from memory storage), convert to base64
-  if (file.buffer) {
-    const base64 = file.buffer.toString('base64');
-    return `data:${file.mimetype};base64,${base64}`;
-  }
-  
-  // If it has a filename (from disk storage), return uploads path
-  if (file.filename) {
-    return `/uploads/${file.filename}`;
-  }
-  
-  return null;
+  return uploadToCloudinary(file.buffer, { folder, resource_type: 'image' });
 };
 
 export default upload;

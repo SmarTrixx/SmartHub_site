@@ -2,28 +2,27 @@ import express from 'express';
 import { body, validationResult } from 'express-validator';
 import Profile from '../models/Profile.js';
 import { auth } from '../middleware/auth.js';
-import upload, { fileToDataUrl } from '../middleware/upload.js';
+import upload, { uploadFileToCloudinary } from '../middleware/upload.js';
+import { deleteFromCloudinary } from '../utils/cloudinary.js';
 
 const router = express.Router();
 
-// Get profile
+// ---------------------------------------------------------------------------
+// GET /api/profile — public
+// ---------------------------------------------------------------------------
 router.get('/', async (req, res) => {
   try {
     let profile = await Profile.findOne();
-    
-    // Create default profile if doesn't exist
+
     if (!profile) {
-      profile = new Profile({
-        name: 'Your Name',
-        email: 'your@email.com'
-      });
+      profile = new Profile({ name: 'Your Name', email: 'your@email.com' });
       await profile.save();
     }
 
     console.log('📤 Profile returned to frontend:', {
       name: profile.name,
       socialLinks: profile.socialLinks,
-      stats: profile.stats
+      stats: profile.stats,
     });
 
     res.json(profile);
@@ -33,8 +32,11 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Update profile (admin only)
-router.put('/',
+// ---------------------------------------------------------------------------
+// PUT /api/profile — update (admin only)
+// ---------------------------------------------------------------------------
+router.put(
+  '/',
   auth,
   upload.any(),
   [
@@ -44,7 +46,7 @@ router.put('/',
     body('bio').optional().trim(),
     body('phone').optional().trim(),
     body('location').optional().trim(),
-    body('website').optional().trim()
+    body('website').optional().trim(),
   ],
   async (req, res) => {
     try {
@@ -54,99 +56,108 @@ router.put('/',
       }
 
       let profile = await Profile.findOne();
-      
       if (!profile) {
         profile = new Profile();
       }
 
       const {
         name, title, bio, email, phone, location, website,
-        mission, values, team, stats, socialLinks, workAvailability, availableTime
+        mission, values, team, stats, socialLinks,
+        workAvailability, availableTime,
       } = req.body;
 
       console.log('[Profile Update] Received socialLinks:', socialLinks, 'Type:', typeof socialLinks);
 
-      // Update basic info
-      if (name) profile.name = name;
-      if (title) profile.title = title;
-      if (bio) profile.bio = bio;
-      if (email) profile.email = email;
-      if (phone) profile.phone = phone;
-      if (location) profile.location = location;
-      if (website) profile.website = website;
-      if (mission) profile.mission = mission;
-      if (workAvailability) profile.workAvailability = workAvailability;
+      // Basic fields
+      if (name)              profile.name             = name;
+      if (title)             profile.title            = title;
+      if (bio)               profile.bio              = bio;
+      if (email)             profile.email            = email;
+      if (phone)             profile.phone            = phone;
+      if (location)          profile.location         = location;
+      if (website)           profile.website          = website;
+      if (mission)           profile.mission          = mission;
+      if (workAvailability)  profile.workAvailability = workAvailability;
       if (availableTime !== undefined) profile.availableTime = availableTime;
 
-      // Handle avatar file
-      const avatarFile = req.files?.find(f => f.fieldname === 'avatar');
+      // ── Avatar ────────────────────────────────────────────────────────────
+      const avatarFile = req.files?.find((f) => f.fieldname === 'avatar');
       if (avatarFile) {
-        const avatarUrl = fileToDataUrl(avatarFile);
-        profile.avatar = avatarUrl;
-        console.log('✅ Avatar saved:', avatarUrl ? '(base64 in DB)' : 'FAILED');
+        // Delete the old avatar from Cloudinary if one exists
+        if (profile.avatarPublicId) {
+          await deleteFromCloudinary(profile.avatarPublicId);
+        }
+
+        console.log('⬆️  Uploading avatar to Cloudinary…');
+        const result = await uploadFileToCloudinary(avatarFile, 'smarthub/avatars');
+        profile.avatar          = result.url;
+        profile.avatarPublicId  = result.publicId;
+        console.log('✅ Avatar uploaded to Cloudinary:', result.url);
       }
 
-      // Update social links - parse if it's a JSON string
+      // ── Social links ──────────────────────────────────────────────────────
       if (socialLinks) {
-        let parsedSocialLinks = socialLinks;
+        let parsed = socialLinks;
         if (typeof socialLinks === 'string') {
           try {
-            parsedSocialLinks = JSON.parse(socialLinks);
-            console.log('[Profile Update] Parsed socialLinks from JSON:', parsedSocialLinks);
+            parsed = JSON.parse(socialLinks);
+            console.log('[Profile Update] Parsed socialLinks from JSON:', parsed);
           } catch (err) {
             console.error('[Profile Update] Failed to parse socialLinks:', err);
-            parsedSocialLinks = socialLinks;
           }
         }
-        profile.socialLinks = {
-          ...profile.socialLinks,
-          ...parsedSocialLinks
-        };
-        console.log('[Profile Update] Final socialLinks saved to DB:', profile.socialLinks);
+        profile.socialLinks = { ...profile.socialLinks, ...parsed };
+        console.log('[Profile Update] Final socialLinks saved:', profile.socialLinks);
       }
 
-      // Update values
+      // ── Values ────────────────────────────────────────────────────────────
       if (values) {
         profile.values = JSON.parse(values);
       }
 
-      // Update team
+      // ── Team ──────────────────────────────────────────────────────────────
       if (team) {
         const parsedTeam = JSON.parse(team);
-        
-        console.log('[Team Update] Files received:', req.files?.map(f => ({ fieldname: f.fieldname, filename: f.filename })));
-        console.log('[Team Update] Team members:', parsedTeam.map((m, i) => ({ index: i, name: m.name, hasFile: parsedTeam[i]._fileIndex !== null })));
-        
-        // Map team avatar files to the correct team members
+
+        console.log('[Team Update] Files received:', req.files?.map((f) => f.fieldname));
+
         for (const [idx, member] of parsedTeam.entries()) {
-          const avatarFile = req.files?.find(f => f.fieldname === `teamAvatar_${idx}`);
-          console.log(`[Team Update] Member ${idx} (${member.name}): Looking for teamAvatar_${idx}, found: ${avatarFile ? 'YES' : 'NO'}`);
-          if (avatarFile) {
-            const avatarUrl = fileToDataUrl(avatarFile);
-            member.avatar = avatarUrl;
-            console.log(`✅ Team member ${idx} avatar saved (base64 in DB)`);
+          const teamAvatarFile = req.files?.find((f) => f.fieldname === `teamAvatar_${idx}`);
+          console.log(`[Team Update] Member ${idx} (${member.name}): avatar file ${teamAvatarFile ? 'found' : 'not found'}`);
+
+          if (teamAvatarFile) {
+            // Delete the old team member avatar if we have a publicId saved
+            const oldMember = profile.team?.[idx];
+            if (oldMember?.avatarPublicId) {
+              await deleteFromCloudinary(oldMember.avatarPublicId);
+            }
+
+            console.log(`⬆️  Uploading team avatar ${idx} to Cloudinary…`);
+            const result = await uploadFileToCloudinary(teamAvatarFile, 'smarthub/team');
+            member.avatar          = result.url;
+            member.avatarPublicId  = result.publicId;
+            console.log(`✅ Team member ${idx} avatar uploaded:`, result.url);
+          } else if (profile.team?.[idx]?.avatar) {
+            // Preserve the existing avatar and publicId if no new file provided
+            member.avatar         = profile.team[idx].avatar;
+            member.avatarPublicId = profile.team[idx].avatarPublicId;
           }
-          // Remove the temporary _fileIndex marker
+
+          // Remove the temporary marker used by the frontend
           delete member._fileIndex;
         }
-        
+
         profile.team = parsedTeam;
       }
 
-      // Update stats
+      // ── Stats ─────────────────────────────────────────────────────────────
       if (stats) {
-        profile.stats = {
-          ...profile.stats,
-          ...JSON.parse(stats)
-        };
+        profile.stats = { ...profile.stats, ...JSON.parse(stats) };
       }
 
       await profile.save();
 
-      res.json({
-        message: 'Profile updated successfully',
-        profile
-      });
+      res.json({ message: 'Profile updated successfully', profile });
     } catch (error) {
       console.error('Error updating profile:', error);
       res.status(500).json({ message: 'Error updating profile' });

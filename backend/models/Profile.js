@@ -22,6 +22,10 @@ const profileSchema = new mongoose.Schema(
       type: String,
       default: '/images/default-avatar.jpg'
     },
+    avatarPublicId: {
+      type: String,
+      default: null
+    },
     coverImage: {
       type: String,
       default: '/images/bg1.jpg'
@@ -69,6 +73,7 @@ const profileSchema = new mongoose.Schema(
       name: String,
       role: String,
       avatar: String,
+      avatarPublicId: String,
       bio: String
     }],
     stats: {

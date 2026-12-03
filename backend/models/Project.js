@@ -40,9 +40,18 @@ const projectSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Featured image is required']
     },
+    // Cloudinary public_id of the featured image (for deletion)
+    imagePublicId: {
+      type: String,
+      default: null
+    },
     images: [{
       type: String,
       required: true
+    }],
+    // Cloudinary public_ids parallel to the images array
+    imagePublicIds: [{
+      type: String
     }],
     tags: [{
       type: String,
@@ -91,6 +100,8 @@ const projectSchema = new mongoose.Schema(
 projectSchema.index({ tags: 1 });
 projectSchema.index({ status: 1 });
 projectSchema.index({ featured: 1 });
+// Compound index covering the sort used in the public projects list query
+projectSchema.index({ status: 1, featured: -1, createdAt: -1 });
 
 const Project = mongoose.model('Project', projectSchema);
 

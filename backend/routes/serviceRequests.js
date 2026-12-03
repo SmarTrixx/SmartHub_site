@@ -1,7 +1,7 @@
 import express from 'express';
 import { body, validationResult } from 'express-validator';
 import ServiceRequest from '../models/ServiceRequest.js';
-import upload, { fileToDataUrl } from '../middleware/upload.js';
+import upload from '../middleware/upload.js';
 import { emailTemplates } from '../utils/emailTemplates.js';
 import { sendEmail } from '../services/emailService.js';
 
@@ -116,17 +116,20 @@ router.post('/',
         ...additionalData
       } = req.body;
 
-      // Handle file uploads - convert to base64
+      // Handle file uploads — store as base64 data URLs for email attachments
       const attachments = [];
       if (req.files && req.files.length > 0) {
         req.files.forEach((file) => {
-          const fileUrl = fileToDataUrl(file);
+          // file.buffer is available because upload middleware uses memoryStorage
+          const dataUrl = file.buffer
+            ? `data:${file.mimetype};base64,${file.buffer.toString('base64')}`
+            : null;
           attachments.push({
             fieldname: file.fieldname,
             originalName: file.originalname,
             mimetype: file.mimetype,
             size: file.size,
-            dataUrl: fileUrl
+            dataUrl,
           });
         });
         console.log(`✅ ATTACHMENT: ${attachments.length} file(s) processed for service request`);
