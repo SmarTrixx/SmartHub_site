@@ -8,15 +8,22 @@ const router = express.Router();
 // Get all services - returns all if admin, only active if public
 router.get('/', async (req, res) => {
   try {
-    const authHeader = req.headers.authorization;
-    const isAdmin = authHeader && authHeader.startsWith('Bearer ');
-    
-    let query = isAdmin ? {} : { status: 'active' };
-    const services = await Service.find(query).sort({ order: 1 });
-    res.json(services);
+    const isAdmin = !!req.headers.authorization?.startsWith('Bearer ');
+    const query   = isAdmin ? {} : { status: 'active' };
+
+    const services = await Service.find(query)
+      .sort({ order: 1 })
+      .lean();
+
+    // Cache public service list for 60 s
+    if (!isAdmin) {
+      res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    }
+
+    return res.json(services);
   } catch (error) {
     console.error('Error fetching services:', error);
-    res.status(500).json({ message: 'Error fetching services' });
+    return res.status(500).json({ message: 'Error fetching services' });
   }
 });
 

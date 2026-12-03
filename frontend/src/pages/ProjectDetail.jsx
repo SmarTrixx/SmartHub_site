@@ -178,7 +178,7 @@ const ProjectDetail = () => {
             <div className="relative rounded-2xl overflow-hidden shadow-xl mb-4 bg-gray-100">
               <img
                 src={resolveImageUrl(images[currentImageIndex])}
-                alt={`${project.title} — image ${currentImageIndex + 1}`}
+                alt={`${project.title} — view ${currentImageIndex + 1}`}
                 className="w-full h-auto object-contain"
                 onError={(e) => { e.target.src = '/android-chrome-512x512.png'; }}
               />

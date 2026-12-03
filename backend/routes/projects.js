@@ -7,75 +7,83 @@ import { deleteFromCloudinary } from '../utils/cloudinary.js';
 
 const router = express.Router();
 
+// Fields returned to the public list view — omit large text and internal IDs
+// that the card UI never renders. Keeps each document small and fast.
+const LIST_PROJECTION = {
+  id: 1, title: 1, desc: 1, image: 1, images: 1,
+  tags: 1, client: 1, year: 1, link: 1,
+  featured: 1, viewCount: 1, status: 1, createdAt: 1,
+};
+
 // ---------------------------------------------------------------------------
-// GET /api/projects — public list with filtering, search, pagination
+// GET /api/projects
 // ---------------------------------------------------------------------------
 router.get('/', async (req, res) => {
   try {
     const { tag, search, page = 1, limit = 10 } = req.query;
-
     const filter = { status: 'published' };
 
-    if (tag) {
-      filter.tags = tag;
-    }
-
+    if (tag)    filter.tags = tag;
     if (search) {
       filter.$or = [
-        { title:  { $regex: search, $options: 'i' } },
-        { desc:   { $regex: search, $options: 'i' } },
-        { tags:   { $regex: search, $options: 'i' } },
+        { title: { $regex: search, $options: 'i' } },
+        { desc:  { $regex: search, $options: 'i' } },
+        { tags:  { $regex: search, $options: 'i' } },
       ];
     }
 
-    // The compound index { status, featured, createdAt } covers this query so
-    // MongoDB never needs an in-memory sort (fixes the 32 MB sort-limit error).
     const [projects, total] = await Promise.all([
-      Project.find(filter)
+      Project.find(filter, LIST_PROJECTION)
         .sort({ featured: -1, createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit * 1),
+        .limit(Number(limit))
+        .lean(),                      // plain JS objects — skips mongoose hydration
       Project.countDocuments(filter),
     ]);
 
-    res.json({
+    // Cache for 60 s on CDN, stale-while-revalidate for another 300 s
+    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+
+    return res.json({
       projects,
       totalPages: Math.ceil(total / limit),
-      currentPage: page,
+      currentPage: Number(page),
       total,
     });
-  } catch (error) {
-    console.error('Error fetching projects:', error);
-    res.status(500).json({ message: 'Error fetching projects' });
+  } catch (err) {
+    console.error('Error fetching projects:', err);
+    return res.status(500).json({ message: 'Error fetching projects' });
   }
 });
 
 // ---------------------------------------------------------------------------
-// GET /api/projects/:projectId — single project (increments view count)
+// GET /api/projects/:projectId
 // ---------------------------------------------------------------------------
 router.get('/:projectId', async (req, res) => {
   try {
-    const project = await Project.findOne({
-      id: req.params.projectId,
-      status: 'published',
-    });
+    // Increment viewCount atomically without loading and re-saving the full doc
+    const project = await Project.findOneAndUpdate(
+      { id: req.params.projectId, status: 'published' },
+      { $inc: { viewCount: 1 } },
+      { new: true, lean: true }
+    );
 
     if (!project) {
       return res.status(404).json({ message: 'Project not found' });
     }
 
-    project.viewCount += 1;
-    await project.save();
+    // Individual project pages can be cached a bit longer
+    res.set('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
 
-    res.json(project);
-  } catch (error) {
-    console.error('Error fetching project:', error);
-    res.status(500).json({ message: 'Error fetching project' });
+    return res.json(project);
+  } catch (err) {
+    console.error('Error fetching project:', err);
+    return res.status(500).json({ message: 'Error fetching project' });
   }
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/projects — create (admin only)
+// POST /api/projects
 // ---------------------------------------------------------------------------
 router.post(
   '/',
@@ -94,9 +102,7 @@ router.post(
   async (req, res) => {
     try {
       const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
+      if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
 
       if (!req.files || req.files.length === 0) {
         return res.status(400).json({ message: 'At least one image is required' });
@@ -108,52 +114,34 @@ router.post(
       } = req.body;
 
       const existing = await Project.findOne({ id });
-      if (existing) {
-        return res.status(400).json({ message: 'Project ID already exists' });
-      }
+      if (existing) return res.status(400).json({ message: 'Project ID already exists' });
 
-      // Upload all images to Cloudinary
       console.log(`⬆️  Uploading ${req.files.length} image(s) to Cloudinary…`);
       const uploaded = await uploadFilesToCloudinary(req.files, 'smarthub/projects');
       console.log('✅ Images uploaded to Cloudinary');
 
-      const imagePaths    = uploaded.map((u) => u.url);
-      const imagePublicIds = uploaded.map((u) => u.publicId);
-
       const newProject = new Project({
-        id,
-        title,
-        desc,
-        fullDescription,
-        challenge,
-        solution,
-        image:          imagePaths[0],
-        imagePublicId:  imagePublicIds[0],
-        images:         imagePaths,
-        imagePublicIds,
+        id, title, desc, fullDescription, challenge, solution,
+        image:          uploaded[0].url,
+        imagePublicId:  uploaded[0].publicId,
+        images:         uploaded.map((u) => u.url),
+        imagePublicIds: uploaded.map((u) => u.publicId),
         tags:  typeof tags  === 'string' ? tags.split(',').map((t) => t.trim())  : tags,
         tools: typeof tools === 'string' ? tools.split(',').map((t) => t.trim()) : tools || [],
-        client,
-        year: parseInt(year),
-        link,
-        status,
+        client, year: parseInt(year), link, status,
       });
 
       await newProject.save();
-
-      res.status(201).json({
-        message: 'Project created successfully',
-        project: newProject,
-      });
-    } catch (error) {
-      console.error('Error creating project:', error);
-      res.status(500).json({ message: 'Error creating project', error: error.message });
+      return res.status(201).json({ message: 'Project created successfully', project: newProject });
+    } catch (err) {
+      console.error('Error creating project:', err);
+      return res.status(500).json({ message: 'Error creating project', error: err.message });
     }
   }
 );
 
 // ---------------------------------------------------------------------------
-// PUT /api/projects/:projectId — update (admin only)
+// PUT /api/projects/:projectId
 // ---------------------------------------------------------------------------
 router.put(
   '/:projectId',
@@ -167,19 +155,12 @@ router.put(
   async (req, res) => {
     try {
       const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
+      if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
 
       const project = await Project.findOne({ id: req.params.projectId });
-      if (!project) {
-        return res.status(404).json({ message: 'Project not found' });
-      }
+      if (!project) return res.status(404).json({ message: 'Project not found' });
 
-      const {
-        title, desc, fullDescription, challenge, solution,
-        client, year, tags, tools, link, status,
-      } = req.body;
+      const { title, desc, fullDescription, challenge, solution, client, year, tags, tools, link, status } = req.body;
 
       if (title)           project.title           = title;
       if (desc)            project.desc            = desc;
@@ -188,24 +169,17 @@ router.put(
       if (solution)        project.solution        = solution;
       if (client)          project.client          = client;
       if (year)            project.year            = parseInt(year);
-      if (link)            project.link            = link;
+      if (link !== undefined) project.link         = link;
       if (status)          project.status          = status;
       if (tags)  project.tags  = typeof tags  === 'string' ? tags.split(',').map((t) => t.trim())  : tags;
       if (tools) project.tools = typeof tools === 'string' ? tools.split(',').map((t) => t.trim()) : tools;
 
-      // Replace images if new ones provided
       if (req.files && req.files.length > 0) {
-        // Delete old Cloudinary assets first (non-blocking)
         const oldIds = project.imagePublicIds || [];
         if (oldIds.length > 0) {
-          console.log(`🗑️  Deleting ${oldIds.length} old Cloudinary image(s)…`);
           await Promise.all(oldIds.map((pid) => deleteFromCloudinary(pid)));
         }
-
-        console.log(`⬆️  Uploading ${req.files.length} new image(s) to Cloudinary…`);
         const uploaded = await uploadFilesToCloudinary(req.files, 'smarthub/projects');
-        console.log('✅ Images updated on Cloudinary');
-
         project.images         = uploaded.map((u) => u.url);
         project.imagePublicIds = uploaded.map((u) => u.publicId);
         project.image          = project.images[0];
@@ -213,44 +187,31 @@ router.put(
       }
 
       await project.save();
-
-      res.json({
-        message: 'Project updated successfully',
-        project,
-      });
-    } catch (error) {
-      console.error('Error updating project:', error);
-      res.status(500).json({ message: 'Error updating project', error: error.message });
+      return res.json({ message: 'Project updated successfully', project });
+    } catch (err) {
+      console.error('Error updating project:', err);
+      return res.status(500).json({ message: 'Error updating project', error: err.message });
     }
   }
 );
 
 // ---------------------------------------------------------------------------
-// DELETE /api/projects/:projectId — delete (admin only)
+// DELETE /api/projects/:projectId
 // ---------------------------------------------------------------------------
 router.delete('/:projectId', auth, async (req, res) => {
   try {
     const project = await Project.findOneAndDelete({ id: req.params.projectId });
+    if (!project) return res.status(404).json({ message: 'Project not found' });
 
-    if (!project) {
-      return res.status(404).json({ message: 'Project not found' });
-    }
-
-    // Clean up Cloudinary assets after DB record is removed
     const idsToDelete = project.imagePublicIds || [];
     if (idsToDelete.length > 0) {
-      console.log(`🗑️  Deleting ${idsToDelete.length} Cloudinary image(s) for project "${project.id}"…`);
       await Promise.all(idsToDelete.map((pid) => deleteFromCloudinary(pid)));
-      console.log('✅ Cloudinary images deleted');
     }
 
-    res.json({
-      message: 'Project deleted successfully',
-      project,
-    });
-  } catch (error) {
-    console.error('Error deleting project:', error);
-    res.status(500).json({ message: 'Error deleting project' });
+    return res.json({ message: 'Project deleted successfully', project });
+  } catch (err) {
+    console.error('Error deleting project:', err);
+    return res.status(500).json({ message: 'Error deleting project' });
   }
 });
 

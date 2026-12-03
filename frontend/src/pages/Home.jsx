@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { FiX } from "react-icons/fi";
 import portfolioItems from "../data/portfolio";
-import axios from "axios";
+import { projectsAPI, profileAPI, servicesAPI } from "../services/api";
 
 const heroImages = [
   "/images/bgw4.jpg",
@@ -35,8 +35,21 @@ const defaultStats = {
   yearsExperience: 5,
 };
 
-
 const brandVariants = ["Smmarthubz Studio", "Smm@rtDesign", "Smm@rtDev"];
+
+/**
+ * Resolve a project image URL for display.
+ * Cloudinary / absolute / data: → pass through; /uploads/ → prepend backend base.
+ */
+const resolveImageUrl = (url, fallback = "/images/placeholder.jpg") => {
+  if (!url) return fallback;
+  if (url.startsWith("http") || url.startsWith("data:")) return url;
+  if (url.startsWith("/uploads/")) {
+    const base = (process.env.REACT_APP_API_URL || "http://localhost:5000/api").replace("/api", "");
+    return `${base}${url}`;
+  }
+  return fallback;
+};
 
 const Home = () => {
   const [heroIdx, setHeroIdx] = useState(0);
@@ -88,40 +101,43 @@ const Home = () => {
     };
   }, [brandIdx]);
 
-  // Fetch data from API
+  // Fetch services, projects and profile in parallel — one round-trip
   useEffect(() => {
+    let cancelled = false;
+
     const fetchData = async () => {
       try {
         setLoading(true);
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        
-        // Fetch services
-        const servicesRes = await axios.get(`${apiUrl}/services`);
-        if (servicesRes.data.services && servicesRes.data.services.length > 0) {
-          setServices(servicesRes.data.services);
+        const [servicesRes, projectsRes, profileRes] = await Promise.all([
+          servicesAPI.getAll().catch(() => ({ data: [] })),
+          projectsAPI.getAll({ limit: 10 }).catch(() => ({ data: { projects: [] } })),
+          profileAPI.get().catch(() => ({ data: null })),
+        ]);
+
+        if (cancelled) return;
+
+        const fetchedServices = servicesRes.data;
+        if (Array.isArray(fetchedServices) && fetchedServices.length > 0) {
+          setServices(fetchedServices);
         }
 
-        // Fetch projects
-        const projectsRes = await axios.get(`${apiUrl}/projects?limit=10`);
-        if (projectsRes.data.projects && projectsRes.data.projects.length > 0) {
-          setProjects(projectsRes.data.projects);
+        const fetchedProjects = projectsRes.data?.projects || [];
+        if (fetchedProjects.length > 0) {
+          setProjects(fetchedProjects);
         }
 
-        // Fetch profile for stats
-        const profileRes = await axios.get(`${apiUrl}/profile`);
-        if (profileRes.data && profileRes.data.stats) {
+        if (profileRes.data?.stats) {
           setStats(profileRes.data.stats);
         }
-      } catch (error) {
-        console.error("Error fetching data:", error);
-        // Use default services if API fails
-        setServices(defaultServices);
+      } catch (err) {
+        console.error("Error fetching home data:", err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchData();
+    return () => { cancelled = true; };
   }, []);
 
   const nextHero = () => setHeroIdx((i) => (i + 1) % heroImages.length);
@@ -328,15 +344,7 @@ const Home = () => {
                   const isCenter = pos === 1;
                   
                   // Handle both API projects and static portfolio items
-                  let imageUrl = item.image || '/images/placeholder.jpg';
-                  if (item.images && Array.isArray(item.images) && item.images.length > 0) {
-                    imageUrl = item.images[0];
-                  }
-                  // Ensure full URL for API images
-                  if (imageUrl.startsWith('/uploads/')) {
-                    const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                    imageUrl = `${baseUrl}${imageUrl}`;
-                  }
+                  const imageUrl = resolveImageUrl(item.images?.[0] || item.image);
                   
                   return (
                     <motion.div
@@ -478,22 +486,10 @@ const Home = () => {
               <div className="p-8">
                 <div className="rounded-2xl overflow-hidden mb-6">
                   <img
-                    src={(() => {
-                      let imageUrl = selectedPortfolioItem.image || '/images/placeholder.jpg';
-                      if (selectedPortfolioItem.images && Array.isArray(selectedPortfolioItem.images) && selectedPortfolioItem.images.length > 0) {
-                        imageUrl = selectedPortfolioItem.images[0];
-                      }
-                      if (imageUrl.startsWith('/uploads/')) {
-                        const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                        imageUrl = `${baseUrl}${imageUrl}`;
-                      }
-                      return imageUrl;
-                    })()}
+                    src={resolveImageUrl(selectedPortfolioItem.images?.[0] || selectedPortfolioItem.image)}
                     alt={selectedPortfolioItem.title}
                     className="w-full h-auto object-cover max-h-96"
-                    onError={(e) => {
-                      e.target.src = '/images/placeholder.jpg';
-                    }}
+                    onError={(e) => { e.target.src = '/images/placeholder.jpg'; }}
                   />
                 </div>
 

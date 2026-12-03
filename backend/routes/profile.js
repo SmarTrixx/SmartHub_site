@@ -12,23 +12,24 @@ const router = express.Router();
 // ---------------------------------------------------------------------------
 router.get('/', async (req, res) => {
   try {
-    let profile = await Profile.findOne();
+    let profile = await Profile.findOne(
+      {},
+      // Exclude internal Cloudinary publicIds from the public response
+      { avatarPublicId: 0, 'team.avatarPublicId': 0 }
+    ).lean();
 
     if (!profile) {
-      profile = new Profile({ name: 'Your Name', email: 'your@email.com' });
-      await profile.save();
+      const created = new Profile({ name: 'Your Name', email: 'your@email.com' });
+      await created.save();
+      profile = created.toObject();
     }
 
-    console.log('📤 Profile returned to frontend:', {
-      name: profile.name,
-      socialLinks: profile.socialLinks,
-      stats: profile.stats,
-    });
-
-    res.json(profile);
+    // Cache profile for 30 s — short because it changes with admin edits
+    res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+    return res.json(profile);
   } catch (error) {
     console.error('Error fetching profile:', error);
-    res.status(500).json({ message: 'Error fetching profile' });
+    return res.status(500).json({ message: 'Error fetching profile' });
   }
 });
 

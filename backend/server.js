@@ -71,14 +71,14 @@ const connectToMongoDB = async () => {
   try {
     await mongoose.connect(mongoURI, {
       serverSelectionTimeoutMS: 10000,
-      socketTimeoutMS: 45000,
-      connectTimeoutMS: 10000,
-      maxPoolSize: 5,
-      minPoolSize: 0,
-      maxIdleTimeMS: 30000,
-      family: 4,
-      retryWrites: true,
-      w: 'majority',
+      socketTimeoutMS:          45000,
+      connectTimeoutMS:         10000,
+      maxPoolSize:              10,   // allow more concurrent queries
+      minPoolSize:              1,    // keep at least one connection alive between requests
+      maxIdleTimeMS:            60000,
+      family:                   4,
+      retryWrites:              true,
+      w:                        'majority',
     });
     mongoDBConnected = true;
     lastConnectionError = null;
