@@ -4,81 +4,69 @@ import { auth } from '../middleware/auth.js';
 
 const router = express.Router();
 
-/**
- * GET /api/admin/settings - Get admin settings (email config, etc.)
- * Requires admin authentication
- */
-router.get('/', auth, async (req, res) => {
+// ---------------------------------------------------------------------------
+// GET /api/admin/settings
+// ---------------------------------------------------------------------------
+router.get('/', auth, (req, res) => {
   try {
-    const emailStatus = getEmailServiceStatus();
+    const email = getEmailServiceStatus();
 
-    res.json({
+    return res.json({
       success: true,
       settings: {
         email: {
-          primaryAccount: {
-            email: process.env.GMAIL_USER ? process.env.GMAIL_USER.split('@')[0] + '@...' : 'Not configured',
-            status: emailStatus.primary.ready ? 'connected' : 'disconnected',
-            error: emailStatus.primary.error || null,
-            configured: emailStatus.primary.configured
+          primary: {
+            account:    email.primary.email   || 'Not configured',
+            status:     email.primary.ready   ? 'connected' : 'disconnected',
+            error:      email.primary.error   || null,
+            configured: !!process.env.GMAIL_USER && !!process.env.GMAIL_PASSWORD,
           },
-          secondaryAccount: {
-            email: process.env.GMAIL_USER_SECONDARY ? process.env.GMAIL_USER_SECONDARY.split('@')[0] + '@...' : 'Not configured',
-            status: emailStatus.secondary.ready ? 'connected' : 'disconnected',
-            error: emailStatus.secondary.error || null,
-            configured: emailStatus.secondary.configured
-          }
-        }
+          secondary: {
+            account:    email.secondary.email  || 'Not configured',
+            status:     email.secondary.ready  ? 'connected' : 'disconnected',
+            error:      email.secondary.error  || null,
+            configured: !!process.env.GMAIL_USER_SECONDARY && !!process.env.GMAIL_PASSWORD_SECONDARY,
+          },
+        },
       },
-      systemStatus: {
-        timestamp: new Date().toISOString(),
+      system: {
         environment: process.env.NODE_ENV || 'development',
-        emailService: {
-          primary: emailStatus.primary,
-          secondary: emailStatus.secondary
-        }
-      }
+        timestamp:   new Date().toISOString(),
+      },
     });
-  } catch (error) {
-    console.error('❌ ADMIN SETTINGS ERROR:', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve admin settings'
-    });
+  } catch (err) {
+    console.error('❌ Admin settings error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to retrieve admin settings' });
   }
 });
 
-/**
- * GET /api/admin/settings/email-status - Get detailed email configuration status
- * Requires admin authentication
- */
-router.get('/email-status', auth, async (req, res) => {
+// ---------------------------------------------------------------------------
+// GET /api/admin/settings/email-status
+// ---------------------------------------------------------------------------
+router.get('/email-status', auth, (req, res) => {
   try {
-    const emailStatus = getEmailServiceStatus();
+    const email = getEmailServiceStatus();
 
-    res.json({
+    return res.json({
       success: true,
       email: {
         primary: {
-          configured: emailStatus.primary.configured,
-          ready: emailStatus.primary.ready,
-          error: emailStatus.primary.error,
-          account: process.env.GMAIL_USER || 'Not configured'
+          configured: !!process.env.GMAIL_USER && !!process.env.GMAIL_PASSWORD,
+          ready:      email.primary.ready,
+          error:      email.primary.error   || null,
+          account:    email.primary.email   || 'Not configured',
         },
         secondary: {
-          configured: emailStatus.secondary.configured,
-          ready: emailStatus.secondary.ready,
-          error: emailStatus.secondary.error,
-          account: process.env.GMAIL_USER_SECONDARY || 'Not configured'
-        }
-      }
+          configured: !!process.env.GMAIL_USER_SECONDARY && !!process.env.GMAIL_PASSWORD_SECONDARY,
+          ready:      email.secondary.ready,
+          error:      email.secondary.error  || null,
+          account:    email.secondary.email  || 'Not configured',
+        },
+      },
     });
-  } catch (error) {
-    console.error('❌ EMAIL STATUS ERROR:', error.message);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to retrieve email status'
-    });
+  } catch (err) {
+    console.error('❌ Email status error:', err.message);
+    return res.status(500).json({ success: false, message: 'Failed to retrieve email status' });
   }
 });
 

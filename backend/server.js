@@ -6,441 +6,232 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 
-// Load environment variables
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname  = path.dirname(__filename);
 
-// Initialize express app
 const app = express();
 
-// Middleware
+// ---------------------------------------------------------------------------
+// CORS
+// ---------------------------------------------------------------------------
 const allowedOrigins = [
   process.env.FRONTEND_URL,
   'https://smarthubz.vercel.app',
-  'https://smarthubz.vercel.app/',
   'https://www.smarthubz.vercel.app',
-  'https://www.smarthubz.vercel.app/',
   'https://smarthubzbackend.vercel.app',
-  'https://smarthubzbackend.vercel.app/',
   'http://localhost:3000',
   'http://localhost:3001',
   'http://localhost:5000',
   'http://127.0.0.1:3000',
-  'http://127.0.0.1:5000'
-].filter(Boolean); // Remove any undefined/null entries
+  'http://127.0.0.1:5000',
+].filter(Boolean).map(o => o.replace(/\/$/, ''));
 
 app.use(cors({
-  origin: function(origin, callback) {
-    console.log(`📍 CORS Check - Origin: ${origin || 'no origin'}`);
-    
-    // Allow requests with no origin (like mobile apps or curl requests)
-    if (!origin) {
-      console.log('✅ Allowing request with no origin');
-      return callback(null, true);
-    }
-    
-    const originNormalized = origin.toLowerCase().replace(/\/$/, '');
-    const isAllowed = allowedOrigins.some(allowedOrigin => {
-      if (!allowedOrigin) return false;
-      const normalizedAllowed = allowedOrigin.toLowerCase().replace(/\/$/, '');
-      return originNormalized === normalizedAllowed;
-    });
-    
-    if (isAllowed) {
-      console.log('✅ CORS allowed for origin:', origin);
-      callback(null, true);
-    } else {
-      console.warn('⚠️  CORS request from origin:', origin);
-      console.warn('📋 Allowed origins:', allowedOrigins);
-      // Allow anyway (log but don't block) - for production reliability
-      callback(null, true);
-    }
+  origin(origin, cb) {
+    // Allow server-to-server / curl requests (no Origin header)
+    if (!origin) return cb(null, true);
+    const normalised = origin.replace(/\/$/, '');
+    if (allowedOrigins.includes(normalised)) return cb(null, true);
+    // Log unexpected origins but allow — avoids hard blocks on CDN edge nodes
+    console.warn(`⚠️  CORS: unexpected origin "${origin}" — allowing`);
+    cb(null, true);
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
   exposedHeaders: ['Content-Range', 'X-Content-Range'],
   optionsSuccessStatus: 200,
-  maxAge: 86400 // 24 hours
+  maxAge: 86400,
 }));
-app.use(express.json());
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// Static files for uploads (only if directory exists)
-if (fs.existsSync(path.join(__dirname, 'uploads'))) {
+// ---------------------------------------------------------------------------
+// Body parsers
+// ---------------------------------------------------------------------------
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
+
+// Serve local uploads only in development
+if (process.env.NODE_ENV !== 'production' && fs.existsSync(path.join(__dirname, 'uploads'))) {
   app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 }
 
-// Database connection
+// ---------------------------------------------------------------------------
+// MongoDB connection
+// ---------------------------------------------------------------------------
 let mongoDBConnected = false;
 let connectionAttempts = 0;
 let lastConnectionError = null;
 
-// Enhanced MongoDB connection with better timeout handling and retry
 const mongoURI = process.env.MONGODB_URI || 'mongodb://localhost:27017/smarthub';
-console.log('🔄 Attempting to connect to MongoDB...');
-console.log('📍 Environment:', process.env.NODE_ENV || 'development');
-console.log('📍 MongoDB Atlas URI provided:', mongoURI.includes('mongodb+srv://') ? 'yes' : 'no');
-
-// Parse and log connection string details
-if (mongoURI.includes('mongodb+srv://')) {
-  try {
-    const urlObj = new URL(mongoURI);
-    console.log('📍 MongoDB Host:', urlObj.hostname);
-    console.log('📍 Database:', urlObj.pathname.replace('/', '') || 'admin');
-    console.log('📍 Username:', urlObj.username);
-  } catch (e) {
-    console.error('📍 Failed to parse MongoDB URI:', e.message);
-  }
-}
 
 const connectToMongoDB = async () => {
   connectionAttempts++;
-  console.log(`\n📍 Connection attempt ${connectionAttempts}...`);
-  
-  // Create a promise that rejects after timeout
-  const timeoutPromise = new Promise((_, reject) => {
-    setTimeout(() => {
-      reject(new Error('Connection timeout after 35 seconds'));
-    }, 35000);
-  });
-
   try {
-    const connectionPromise = mongoose.connect(mongoURI, {
-      serverSelectionTimeoutMS: 35000,
-      socketTimeoutMS: 65000,
-      connectTimeoutMS: 35000,
-      maxPoolSize: 3,
+    await mongoose.connect(mongoURI, {
+      serverSelectionTimeoutMS: 10000,
+      socketTimeoutMS: 45000,
+      connectTimeoutMS: 10000,
+      maxPoolSize: 5,
       minPoolSize: 0,
-      maxIdleTimeMS: 45000,
+      maxIdleTimeMS: 30000,
       family: 4,
       retryWrites: true,
       w: 'majority',
-      authSource: 'admin',
-      compressors: 'snappy,zlib'
     });
-
-    // Race between connection and timeout
-    await Promise.race([connectionPromise, timeoutPromise]);
-    
     mongoDBConnected = true;
     lastConnectionError = null;
-    console.log('✅ MongoDB connected successfully on attempt', connectionAttempts);
-    console.log('   Host:', mongoose.connection.host);
-    console.log('   Database:', mongoose.connection.name);
-    console.log('   Port:', mongoose.connection.port);
-    return true;
+    console.log(`✅ MongoDB connected (attempt ${connectionAttempts}) — ${mongoose.connection.name}@${mongoose.connection.host}`);
   } catch (err) {
     mongoDBConnected = false;
     lastConnectionError = err.message;
-    console.error('❌ MongoDB connection error:', err.message);
-    console.error('   Error code:', err.code || 'N/A');
-    console.error('   Error type:', err.name);
-    console.error('   Stack:', err.stack?.split('\n').slice(0, 3).join('\n') || 'N/A');
-    
-    // Retry connection after delay on Vercel
-    if (process.env.NODE_ENV === 'production' && connectionAttempts < 5) {
-      const delayMs = Math.pow(2, connectionAttempts) * 2000; // Exponential: 4s, 8s, 16s, 32s, 64s
-      console.log(`⏱️ Retrying in ${delayMs}ms (attempt ${connectionAttempts + 1}/5)...`);
-      setTimeout(connectToMongoDB, delayMs);
-    } else if (process.env.NODE_ENV !== 'production') {
-      console.error('Development mode - exiting due to connection failure');
+    console.error(`❌ MongoDB connection failed (attempt ${connectionAttempts}): ${err.message}`);
+
+    if (process.env.NODE_ENV !== 'production') {
       process.exit(1);
     }
-    
-    return false;
+
+    // Retry with exponential back-off in production (max 4 retries)
+    if (connectionAttempts < 4) {
+      const delay = Math.pow(2, connectionAttempts) * 1000; // 2s, 4s, 8s
+      console.log(`⏱  Retrying in ${delay}ms…`);
+      setTimeout(connectToMongoDB, delay);
+    }
   }
 };
 
-// Start initial connection attempt (non-blocking)
-console.log('Starting MongoDB connection in background...\n');
+mongoose.connection.on('error',        (err) => { mongoDBConnected = false; console.error('❌ MongoDB error:', err.message); });
+mongoose.connection.on('disconnected', ()    => { mongoDBConnected = false; console.warn('⚠️  MongoDB disconnected'); });
+mongoose.connection.on('connected',    ()    => { mongoDBConnected = true; });
+mongoose.connection.on('reconnected',  ()    => { mongoDBConnected = true; console.log('✅ MongoDB reconnected'); });
+
+// Start connection — intentionally non-blocking so the Lambda initialises fast.
+// Individual route handlers already handle the case where DB isn't ready.
 connectToMongoDB();
 
-// Monitor MongoDB connection state
-mongoose.connection.on('connecting', () => {
-  console.log('🔄 MongoDB is connecting...');
-});
+// ---------------------------------------------------------------------------
+// DB-ready middleware
+// ---------------------------------------------------------------------------
+// On a cold start the DB connection may not be established yet.
+// Rather than stalling every request for up to 10 s with a polling loop
+// (the previous pattern that caused slow page loads), we do a single fast
+// check and return 503 immediately if the DB is still not up.
+// In practice Vercel keeps the Lambda warm and the connection persists
+// across requests, so this path is only hit on the very first invocation.
+const DB_BYPASS = new Set(['/health', '/diagnose']);
 
-mongoose.connection.on('error', (err) => {
-  console.error('❌ MongoDB connection error event:', err.message);
-  mongoDBConnected = false;
-});
+app.use('/api/', (req, res, next) => {
+  // Auth routes handle their own DB wait where needed
+  if (req.path.startsWith('/auth')) return next();
+  if (DB_BYPASS.has(req.path))      return next();
 
-mongoose.connection.on('disconnected', () => {
-  mongoDBConnected = false;
-  console.warn('⚠️ MongoDB disconnected');
-});
-
-mongoose.connection.on('connected', () => {
-  mongoDBConnected = true;
-  console.log('✅ MongoDB connected');
-});
-
-mongoose.connection.on('reconnected', () => {
-  mongoDBConnected = true;
-  console.log('✅ MongoDB reconnected');
-});
-
-// Import routes
-import authRoutes from './routes/auth.js';
-import projectRoutes from './routes/projects.js';
-import profileRoutes from './routes/profile.js';
-import serviceRoutes from './routes/services.js';
-import contactRoutes from './routes/contact.js';
-import serviceRequestRoutes from './routes/serviceRequests.js';
-import adminSettingsRoutes from './routes/adminSettings.js';
-import { initializeEmailService } from './services/emailService.js';
-
-// Middleware to check MongoDB connection for API routes
-app.use('/api/', async (req, res, next) => {
-  // Allow these endpoints even during cold start/connection issues
-  const allowedWithoutDB = [
-    '/health',
-    '/diagnose',
-    '/auth/setup',      // Allow setup to run and wait for DB if needed
-    '/auth/login',      // Allow login attempts - DB will either connect or fail
-    '/auth/register',   // Allow register attempts
-    '/auth/verify',     // Allow verification
-    '/auth'             // Allow all /api/auth/* routes
-  ];
-  
-  // Check if the current path (without /api prefix) matches an allowed path
-  const pathWithoutApi = req.path; // req.path is everything after /api/
-  const isAllowed = allowedWithoutDB.some(allowedPath => {
-    return pathWithoutApi === allowedPath || pathWithoutApi.startsWith(allowedPath + '/') || pathWithoutApi.startsWith(allowedPath);
-  });
-  
-  if (isAllowed) {
-    return next();
-  }
-  
-  // For other routes, wait for MongoDB to connect (up to 10 seconds)
   if (mongoose.connection.readyState !== 1) {
-    console.log(`⏳ Waiting for MongoDB to connect for ${req.method} /api${req.path}...`);
-    let attempts = 0;
-    const maxAttempts = 10;
-    
-    while (attempts < maxAttempts && mongoose.connection.readyState !== 1) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      attempts++;
-    }
-    
-    if (mongoose.connection.readyState !== 1) {
-      console.warn(`❌ MongoDB still not connected after ${maxAttempts} seconds for ${req.method} /api${req.path}`);
-      return res.status(503).json({ 
-        message: 'Database connection not available',
-        error: 'MongoDB is not connected. Please check your connection string.'
-      });
-    }
-    
-    console.log(`✅ MongoDB connected! Proceeding with ${req.method} /api${req.path}`);
+    return res.status(503).json({
+      message: 'Service temporarily unavailable — database is connecting. Please retry in a moment.',
+    });
   }
-  
   next();
 });
 
+// ---------------------------------------------------------------------------
 // Routes
-console.log('🔧 Mounting routes...');
-console.log('📊 Route objects:', {
-  authRoutes: typeof authRoutes,
-  projectRoutes: typeof projectRoutes,
-  profileRoutes: typeof profileRoutes,
-  serviceRoutes: typeof serviceRoutes,
-  contactRoutes: typeof contactRoutes
-});
+// ---------------------------------------------------------------------------
+import authRoutes           from './routes/auth.js';
+import projectRoutes        from './routes/projects.js';
+import profileRoutes        from './routes/profile.js';
+import serviceRoutes        from './routes/services.js';
+import contactRoutes        from './routes/contact.js';
+import serviceRequestRoutes from './routes/serviceRequests.js';
+import adminSettingsRoutes  from './routes/adminSettings.js';
+import { initializeEmailService } from './services/emailService.js';
 
-app.use('/api/auth', authRoutes);
-console.log('✓ /api/auth mounted');
-app.use('/api/projects', projectRoutes);
-console.log('✓ /api/projects mounted');
-app.use('/api/profile', profileRoutes);
-console.log('✓ /api/profile mounted');
-app.use('/api/services', serviceRoutes);
-console.log('✓ /api/services mounted');
-app.use('/api/contact', contactRoutes);
-console.log('✓ /api/contact mounted');
+app.use('/api/auth',             authRoutes);
+app.use('/api/projects',         projectRoutes);
+app.use('/api/profile',          profileRoutes);
+app.use('/api/services',         serviceRoutes);
+app.use('/api/contact',          contactRoutes);
 app.use('/api/service-requests', serviceRequestRoutes);
-console.log('✓ /api/service-requests mounted');
-app.use('/api/admin/settings', adminSettingsRoutes);
-console.log('✓ /api/admin/settings mounted');
+app.use('/api/admin/settings',   adminSettingsRoutes);
 
-// Initialize email service after all routes are mounted
-console.log('\n🚀 INITIALIZING SERVICES...');
-(async () => {
-  try {
-    await initializeEmailService();
-  } catch (error) {
-    console.error('⚠️  Email service initialization error (non-critical):', error.message);
-  }
-})();
+console.log('✅ Routes mounted');
 
-// Root endpoint
-app.get('/', (req, res) => {
-  res.json({ 
-    message: 'SmartHub Backend API',
-    status: 'running',
-    version: '1.0.0',
-    endpoints: [
-      '/api/health',
-      '/api/diagnose',
-      '/api/profile',
-      '/api/projects',
-      '/api/services',
-      '/api/contact',
-      '/api/auth'
-    ],
-    note: 'All API endpoints must be accessed with /api/ prefix'
-  });
-});
+// Initialise email service (non-blocking)
+initializeEmailService().catch(err =>
+  console.error('⚠️  Email service init error (non-critical):', err.message)
+);
 
-// Catch requests to /profile, /services, /projects, etc. without /api prefix and redirect
-app.get('/:path', (req, res) => {
-  const path = req.params.path;
-  const allowedPaths = ['profile', 'projects', 'services', 'contact', 'auth', 'health', 'diagnose'];
-  
-  if (allowedPaths.includes(path)) {
-    console.warn(`⚠️ Redirecting ${req.method} /${path} to /api/${path}`);
-    res.status(301).json({
-      message: 'Use /api prefix for API endpoints',
-      redirect: `/api/${path}`,
-      correctUrl: `https://${req.get('host')}/api/${path}`
-    });
-  } else {
-    res.status(404).json({ message: 'Route not found' });
-  }
-});
-
-// Health check endpoint with database status
+// ---------------------------------------------------------------------------
+// Utility endpoints
+// ---------------------------------------------------------------------------
 app.get('/api/health', (req, res) => {
-  const dbConnectionState = mongoose.connection.readyState;
-  const dbStates = {
-    0: 'disconnected',
-    1: 'connected',
-    2: 'connecting',
-    3: 'disconnecting'
-  };
-
-  res.status(dbConnectionState === 1 ? 200 : 503).json({
-    status: 'API is running',
+  const state = mongoose.connection.readyState;
+  const labels = { 0: 'disconnected', 1: 'connected', 2: 'connecting', 3: 'disconnecting' };
+  res.status(state === 1 ? 200 : 503).json({
+    status: 'running',
+    database: { connected: state === 1, state: labels[state] },
+    environment: process.env.NODE_ENV || 'development',
     timestamp: new Date().toISOString(),
-    database: {
-      connected: dbConnectionState === 1,
-      state: dbStates[dbConnectionState],
-      stateCode: dbConnectionState
-    },
-    environment: process.env.NODE_ENV || 'development'
   });
 });
 
-// Diagnostic endpoint for troubleshooting
 app.get('/api/diagnose', (req, res) => {
-  const dbConnectionState = mongoose.connection.readyState;
-  const dbStates = {
-    0: 'disconnected',
-    1: 'connected',
-    2: 'connecting',
-    3: 'disconnecting'
-  };
-
-  const mongoUriSet = !!process.env.MONGODB_URI;
-  const mongoUriLength = process.env.MONGODB_URI ? process.env.MONGODB_URI.length : 0;
-  const mongoUriHasPassword = process.env.MONGODB_URI ? process.env.MONGODB_URI.includes(':') : false;
-  const mongoUriMasked = process.env.MONGODB_URI ? 
-    process.env.MONGODB_URI.replace(/:[^@]+@/, ':****@') : 'NOT SET';
-
+  const state = mongoose.connection.readyState;
+  const labels = { 0: 'disconnected', 1: 'connected', 2: 'connecting', 3: 'disconnecting' };
   res.json({
-    status: 'Diagnostic Report',
-    timestamp: new Date().toISOString(),
-    connectionAttempts: connectionAttempts,
-    lastConnectionError: lastConnectionError,
+    database: {
+      state: labels[state],
+      connected: state === 1,
+      host: mongoose.connection.host || null,
+      name: mongoose.connection.name || null,
+      connectionAttempts,
+      lastConnectionError,
+      uriConfigured: !!process.env.MONGODB_URI,
+    },
     server: {
       environment: process.env.NODE_ENV || 'development',
       nodeVersion: process.version,
-      mongooseVersion: mongoose.version,
-      uptime: process.uptime()
+      uptime: process.uptime(),
     },
-    database: {
-      connectionState: dbStates[dbConnectionState],
-      stateCode: dbConnectionState,
-      connected: dbConnectionState === 1,
-      host: mongoose.connection.host || 'unknown',
-      port: mongoose.connection.port || 'unknown',
-      database: mongoose.connection.name || 'unknown',
-      mongoUriConfigured: mongoUriSet,
-      mongoUriLength: mongoUriLength,
-      mongoUriHasPassword: mongoUriHasPassword,
-      mongoUriMasked: mongoUriMasked,
-      mongoUriProvider: mongoUriSet && mongoUriLength > 0 ? (
-        process.env.MONGODB_URI.includes('mongodb+srv') ? 'MongoDB Atlas' : 'Local/Other'
-      ) : 'not configured'
+    config: {
+      JWT_SECRET_SET:              !!process.env.JWT_SECRET,
+      CLOUDINARY_CLOUD_NAME_SET:   !!process.env.CLOUDINARY_CLOUD_NAME,
+      GMAIL_USER_SET:              !!process.env.GMAIL_USER,
+      GMAIL_USER_SECONDARY_SET:    !!process.env.GMAIL_USER_SECONDARY,
     },
-    configuration: {
-      FRONTEND_URL: process.env.FRONTEND_URL || 'not set',
-      NODE_ENV: process.env.NODE_ENV || 'development',
-      MONGODB_URI_SET: mongoUriSet ? 'yes ✓' : 'NO ✗ - THIS IS THE PROBLEM',
-      JWT_SECRET_SET: !!process.env.JWT_SECRET ? 'yes ✓' : 'no ✗',
-      GMAIL_USER_SET: !!process.env.GMAIL_USER ? 'yes ✓' : 'no ✗'
-    },
-    troubleshooting: {
-      message: !mongoUriSet ? '🔴 CRITICAL: MONGODB_URI environment variable not set on Vercel!' : (
-        dbConnectionState === 1 ? '🟢 MongoDB is connected successfully!' : (
-          connectionAttempts > 0 ? `🟡 MongoDB connection attempted ${connectionAttempts} time(s) but failed. Check your connection string.` : '🔴 No connection attempts made yet'
-        )
-      ),
-      nextSteps: !mongoUriSet ? [
-        '1. ✗ MONGODB_URI is NOT set on Vercel - SET IT NOW',
-        '2. Go to Vercel Dashboard → smarthubzbackend → Settings → Environment Variables',
-        '3. Add: MONGODB_URI = mongodb+srv://smarthub-admin:NDpHX8RyRDwEw2pi@smarthubz.j6wwkxo.mongodb.net/?appName=SmartHubz',
-        '4. Click Redeploy'
-      ] : (
-        dbConnectionState !== 1 ? [
-          '1. ✓ MONGODB_URI is set',
-          '2. ✗ Connection failed - likely causes:',
-          '   a. Wrong password for smarthub-admin user',
-          '   b. IP whitelist doesn\'t include Vercel IPs (set to 0.0.0.0/0)',
-          '   c. Database name in URI is incorrect',
-          '   d. Special characters in password not URL encoded'
-        ] : [
-          '✓ Everything looks good!'
-        ]
-      )
-    }
+    timestamp: new Date().toISOString(),
   });
 });
 
-// API root endpoint
 app.get('/api', (req, res) => {
-  res.json({ 
+  res.json({
     message: 'SmartHub Backend API',
-    status: 'running',
-    endpoints: [
-      '/api/health',
-      '/api/diagnose',
-      '/api/profile',
-      '/api/projects',
-      '/api/services',
-      '/api/contact',
-      '/api/auth'
-    ]
+    version: '1.0.0',
+    endpoints: ['/api/health', '/api/diagnose', '/api/profile', '/api/projects', '/api/services', '/api/contact', '/api/auth'],
   });
 });
 
-// Error handling middleware
+// Redirect bare paths (without /api prefix) with a helpful message
+app.get('/:slug(profile|projects|services|contact|auth|health|diagnose)', (req, res) => {
+  res.status(301).json({
+    message: `Use /api prefix for API endpoints`,
+    correctUrl: `https://${req.get('host')}/api/${req.params.slug}`,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Error handlers
+// ---------------------------------------------------------------------------
 app.use((err, req, res, next) => {
-  console.error('Error:', err);
+  console.error('Unhandled error:', err.message);
   res.status(err.status || 500).json({
     message: err.message || 'Internal server error',
-    status: err.status || 500
+    ...(process.env.NODE_ENV === 'development' && { stack: err.stack }),
   });
 });
 
-// 404 handler
 app.use((req, res) => {
-  console.warn(`⚠️ 404 - ${req.method} ${req.path} - no route matched`);
   res.status(404).json({ message: 'Route not found' });
 });
 
-// Export app for Vercel serverless and other uses
 export default app;

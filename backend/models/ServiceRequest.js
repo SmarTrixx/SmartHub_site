@@ -32,11 +32,12 @@ const serviceRequestSchema = new mongoose.Schema(
       default: {}
     },
     attachments: [{
-      fieldname: String,
+      fieldname:    String,
       originalName: String,
-      mimetype: String,
-      size: Number,
-      dataUrl: String // Base64 encoded file data
+      mimetype:     String,
+      size:         Number,
+      url:          String, // Cloudinary secure URL
+      publicId:     String, // Cloudinary public_id (for deletion)
     }],
     status: {
       type: String,

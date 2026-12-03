@@ -1,8 +1,11 @@
 import multer from 'multer';
 import { uploadToCloudinary } from '../utils/cloudinary.js';
 
-// Always use memory storage — works in both Vercel serverless and local dev.
-// Files are uploaded to Cloudinary from the route handler after validation.
+// Per-file and total request limits
+const MAX_FILE_SIZE_MB = 8;
+const MAX_FILES = 10;
+const MAX_TOTAL_MB = 50;
+
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
@@ -18,31 +21,38 @@ const upload = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: 10 * 1024 * 1024,       // 10 MB per file
-    fieldSize: 10 * 1024 * 1024,      // 10 MB per field (form text)
-    fieldNameSize: 100,
+    fileSize: MAX_FILE_SIZE_MB * 1024 * 1024,
+    files: MAX_FILES,
+    fieldSize: MAX_TOTAL_MB * 1024 * 1024,
   },
 });
 
 /**
- * Upload an array of multer file objects to Cloudinary.
- * @param {Express.Multer.File[]} files - Files from req.files (memoryStorage)
- * @param {string} folder - Cloudinary folder path, e.g. "smarthub/projects"
+ * Upload multiple multer files to Cloudinary one at a time.
+ * Sequential streaming prevents simultaneous large memory allocations
+ * that cause failures on memory-capped serverless environments.
+ *
+ * @param {Express.Multer.File[]} files
+ * @param {string} folder - Cloudinary folder, e.g. "smarthub/projects"
  * @returns {Promise<Array<{url: string, publicId: string}>>}
  */
 export const uploadFilesToCloudinary = async (files, folder = 'smarthub') => {
   if (!files || files.length === 0) return [];
-  const uploads = files.map((file) =>
-    uploadToCloudinary(file.buffer, {
+
+  const results = [];
+  for (const file of files) {
+    const result = await uploadToCloudinary(file.buffer, {
       folder,
       resource_type: 'image',
-    })
-  );
-  return Promise.all(uploads);
+    });
+    results.push(result);
+  }
+  return results;
 };
 
 /**
- * Upload a single multer file object to Cloudinary.
+ * Upload a single multer file to Cloudinary.
+ *
  * @param {Express.Multer.File} file
  * @param {string} folder
  * @returns {Promise<{url: string, publicId: string}|null>}
