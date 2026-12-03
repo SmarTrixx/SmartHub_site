@@ -3,7 +3,24 @@ import { Link, useNavigate } from 'react-router-dom';
 import portfolioItems from "../data/portfolio";
 import { FiArrowRight, FiSearch, FiX, FiGithub, FiLinkedin, FiMail, FiZoomIn } from 'react-icons/fi';
 import { motion, AnimatePresence } from 'framer-motion';
-import axios from 'axios';
+import { projectsAPI, profileAPI } from '../services/api';
+
+/**
+ * Resolve a project image URL.
+ * - Cloudinary URLs: returned as-is
+ * - data: base64 URLs (old records): returned as-is
+ * - /uploads/ paths (old local dev records): prepend backend base
+ * - anything else: return fallback
+ */
+const resolveImageUrl = (url, fallback = '/android-chrome-512x512.png') => {
+  if (!url) return fallback;
+  if (url.startsWith('http') || url.startsWith('data:')) return url;
+  if (url.startsWith('/uploads/')) {
+    const base = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
+    return `${base}${url}`;
+  }
+  return fallback;
+};
 
 const Portfolio = () => {
   const [filteredItems, setFilteredItems] = useState([]);
@@ -16,44 +33,37 @@ const Portfolio = () => {
   const [fullscreenImage, setFullscreenImage] = useState(null);
   const navigate = useNavigate();
 
-  // Fetch projects from API
+  // Fetch projects and profile in parallel
   useEffect(() => {
-    const fetchProjects = async () => {
+    let cancelled = false;
+
+    const fetchData = async () => {
+      setIsLoading(true);
       try {
-        setIsLoading(true);
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.get(`${apiUrl}/projects?limit=100`);
-        
-        if (response.data.projects && response.data.projects.length > 0) {
-          setAllItems(response.data.projects);
+        const [projectsRes, profileRes] = await Promise.all([
+          projectsAPI.getAll({ limit: 100 }),
+          profileAPI.get().catch(() => ({ data: null })),
+        ]);
+
+        if (cancelled) return;
+
+        if (projectsRes.data?.projects?.length > 0) {
+          setAllItems(projectsRes.data.projects);
         } else {
           setAllItems(portfolioItems);
         }
+
+        setProfile(profileRes.data || null);
       } catch (error) {
-        console.error('Error fetching projects:', error);
-        // Fallback to static data
-        setAllItems(portfolioItems);
+        console.error('Error fetching portfolio data:', error);
+        if (!cancelled) setAllItems(portfolioItems);
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
-    fetchProjects();
-  }, []);
-
-  // Fetch profile for About Me section
-  useEffect(() => {
-    const fetchProfile = async () => {
-      try {
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.get(`${apiUrl}/profile`);
-        setProfile(response.data);
-      } catch (error) {
-        console.error('Error fetching profile:', error);
-      }
-    };
-
-    fetchProfile();
+    fetchData();
+    return () => { cancelled = true; };
   }, []);
 
   // Extract all unique tags for filtering
@@ -197,29 +207,13 @@ const Portfolio = () => {
                 className="group bg-white rounded-[3rem] shadow-md hover:shadow-xl border border-gray-200 overflow-hidden flex flex-col transition-all duration-300 hover:-translate-y-1"
                 >
                   <div className="relative overflow-hidden">
-                    {(() => {
-                      let imageUrl = item.image || '/android-chrome-512x512.png';
-                      if (item.images && Array.isArray(item.images) && item.images.length > 0) {
-                        imageUrl = item.images[0];
-                      }
-                      // Ensure full URL for API images
-                      if (imageUrl.startsWith('/uploads/')) {
-                        // Extract base URL without /api suffix
-                        const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                        imageUrl = `${baseUrl}${imageUrl}`;
-                      }
-                      return (
-                        <img
-                          src={imageUrl}
-                          alt={item.title}
-                          className="w-full h-60 object-cover group-hover:scale-105 transition-transform duration-500"
-                          loading="lazy"
-                          onError={(e) => {
-                            e.target.src = '/android-chrome-512x512.png';
-                          }}
-                        />
-                      );
-                    })()}
+                    <img
+                      src={resolveImageUrl(item.images?.[0] || item.image)}
+                      alt={item.title}
+                      className="w-full h-60 object-cover group-hover:scale-105 transition-transform duration-500"
+                      loading="lazy"
+                      onError={(e) => { e.target.src = '/android-chrome-512x512.png'; }}
+                    />
                     <div className="absolute inset-0 bg-gradient-to-t from-[#0088ff]/90 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
                     {/* <div className="absolute top-4 left-4 flex flex-wrap gap-2">
                       {item.tags.map((tag, idx) => (
@@ -289,20 +283,13 @@ const Portfolio = () => {
             <div className="max-w-5xl mx-auto px-6 py-12 bg-gradient-to-br from-[#ffffFF]/30 to-cyan-100 rounded-[3rem] shadow-2xl border border-[#0057FF]/10">
               <div className="flex flex-col md:flex-row items-center gap-8">
                 {(() => {
-                  let avatarUrl = profile?.avatar || "/android-chrome-512x512.png";
-                  // Add API URL prefix for uploaded images
-                  if (avatarUrl.startsWith('/uploads/')) {
-                    const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                    avatarUrl = `${baseUrl}${avatarUrl}`;
-                  }
+                  const avatarUrl = resolveImageUrl(profile?.avatar);
                   return (
                     <img
                       src={avatarUrl}
                       alt={profile?.name || "Smarthubz Studio"}
                       className="w-40 h-40 rounded-full border-4 border-[#0057FF] shadow-lg object-cover"
-                      onError={(e) => {
-                        e.target.src = '/android-chrome-512x512.png';
-                      }}
+                      onError={(e) => { e.target.src = '/android-chrome-512x512.png'; }}
                     />
                   );
                 })()}
@@ -365,19 +352,10 @@ const Portfolio = () => {
                     closeModal();
                   }}>
                     <img
-                      src={(() => {
-                        let imageUrl = selectedItem.image || '/android-chrome-512x512.png';
-                        if (imageUrl.startsWith('/uploads/')) {
-                          const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                          imageUrl = `${baseUrl}${imageUrl}`;
-                        }
-                        return imageUrl;
-                      })()}
+                      src={resolveImageUrl(selectedItem.image)}
                       alt={selectedItem.title}
                       className="w-full h-auto object-cover group-hover:scale-105 transition-transform duration-300"
-                      onError={(e) => {
-                        e.target.src = '/android-chrome-512x512.png';
-                      }}
+                      onError={(e) => { e.target.src = '/android-chrome-512x512.png'; }}
                     />
                     <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors duration-300 flex items-center justify-center">
                       <FiZoomIn className="text-white text-3xl opacity-0 group-hover:opacity-100 transition-opacity duration-300" />

@@ -3,7 +3,23 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import portfolioItems from '../data/portfolio';
 import { motion } from 'framer-motion';
 import { FiArrowLeft, FiArrowRight, FiCheckCircle, FiTwitter, FiFacebook, FiLinkedin } from 'react-icons/fi';
-import axios from 'axios';
+import { projectsAPI } from '../services/api';
+
+/**
+ * Resolve a project image URL.
+ * Cloudinary / absolute URLs → as-is
+ * data: base64 (old records) → as-is
+ * /uploads/ (old local dev) → prepend backend base
+ */
+const resolveImageUrl = (url, fallback = '/android-chrome-512x512.png') => {
+  if (!url) return fallback;
+  if (url.startsWith('http') || url.startsWith('data:')) return url;
+  if (url.startsWith('/uploads/')) {
+    const base = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
+    return `${base}${url}`;
+  }
+  return fallback;
+};
 
 const ProjectDetail = () => {
   const { projectId } = useParams();
@@ -14,110 +30,82 @@ const ProjectDetail = () => {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Ensure scroll is enabled when component mounts
     document.body.style.overflow = 'auto';
-
-    let isMounted = true;
+    let cancelled = false;
 
     const loadProject = async () => {
-      console.log(`[ProjectDetail] Loading project: ${projectId}`);
-      
+      setIsLoading(true);
       try {
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const url = `${apiUrl}/projects/${projectId}`;
-        console.log(`[ProjectDetail] API URL: ${url}`);
-        
-        const response = await axios.get(url);
-        if (!isMounted) return;
-        
-        console.log(`[ProjectDetail] ✓ Success:`, response.data.id);
-        setProject(response.data);
-        
-        // Fetch related projects
-        try {
-          const allRes = await axios.get(`${apiUrl}/projects?limit=100`);
-          const all = allRes.data.projects || [];
-          const related = all.filter(item => 
-            item.id !== response.data.id && 
-            item.tags && response.data.tags &&
-            item.tags.some(tag => response.data.tags.includes(tag))
-          ).slice(0, 3);
-          if (isMounted) setRelatedProjects(related);
-        } catch (e) {
-          console.error('Related projects error:', e);
-          if (isMounted) setRelatedProjects([]);
+        // Fetch the project — the API also increments viewCount
+        const { data } = await projectsAPI.getById(projectId);
+        if (cancelled) return;
+
+        setProject(data);
+
+        // Fetch related projects using a tag filter — avoids downloading
+        // the entire project list just to find 3 related items.
+        if (data.tags?.length > 0) {
+          try {
+            const tagParam = data.tags[0]; // filter by first tag
+            const relRes = await projectsAPI.getAll({ tag: tagParam, limit: 4 });
+            const related = (relRes.data?.projects || [])
+              .filter((p) => p.id !== data.id)
+              .slice(0, 3);
+            if (!cancelled) setRelatedProjects(related);
+          } catch {
+            // Related projects are non-critical — silently skip
+          }
         }
-        
-        if (isMounted) setIsLoading(false);
       } catch (err) {
-        if (!isMounted) return;
-        
-        console.log(`[ProjectDetail] ✗ API Error:`, err.response?.status, err.message);
-        
-        // Try static data
-        const staticProject = portfolioItems.find(p => p.id === projectId);
+        if (cancelled) return;
+
+        // Fall back to static data for projects not yet in the DB
+        const staticProject = portfolioItems.find((p) => p.id === projectId);
         if (staticProject) {
-          console.log(`[ProjectDetail] ✓ Found in static data`);
           setProject(staticProject);
-          const related = portfolioItems.filter(p => 
-            p.id !== staticProject.id && 
-            p.tags.some(tag => staticProject.tags.includes(tag))
-          ).slice(0, 3);
+          const related = portfolioItems
+            .filter((p) => p.id !== staticProject.id && p.tags.some((t) => staticProject.tags.includes(t)))
+            .slice(0, 3);
           setRelatedProjects(related);
-          setIsLoading(false);
         } else {
-          console.log(`[ProjectDetail] ✗ Not found - redirecting to portfolio`);
-          setIsLoading(false);
-          // Use navigate from router - it's stable enough for error cases
           navigate('/portfolio', { replace: true });
         }
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     loadProject();
-
     return () => {
-      isMounted = false;
+      cancelled = true;
       document.body.style.overflow = 'auto';
     };
   }, [projectId, navigate]);
 
-  const handlePrevImage = () => {
-    if (project && project.images) {
-      setCurrentImageIndex((prev) => 
-        prev === 0 ? project.images.length - 1 : prev - 1
-      );
-    }
-  };
+  const handlePrevImage = () =>
+    setCurrentImageIndex((i) => (i === 0 ? project.images.length - 1 : i - 1));
 
-  const handleNextImage = () => {
-    if (project && project.images) {
-      setCurrentImageIndex((prev) => 
-        prev === project.images.length - 1 ? 0 : prev + 1
-      );
-    }
-  };
+  const handleNextImage = () =>
+    setCurrentImageIndex((i) => (i === project.images.length - 1 ? 0 : i + 1));
 
   if (isLoading) {
     return (
       <div className="relative min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-16 w-16 border-4 border-[#0057FF] border-t-transparent"></div>
+        <div className="animate-spin rounded-full h-16 w-16 border-4 border-[#0057FF] border-t-transparent" />
       </div>
     );
   }
 
-  if (!project) {
-    return null;
-  }
+  if (!project) return null;
+
+  const images = project.images?.length ? project.images : [project.image].filter(Boolean);
 
   return (
     <div className="relative min-h-screen">
       {/* Background */}
       <div
         className="fixed inset-0 z-0 bg-cover bg-center opacity-10"
-        style={{
-          backgroundImage: "url('/images/bg1.jpg')",
-        }}
+        style={{ backgroundImage: "url('/images/bg1.jpg')" }}
         aria-hidden="true"
       >
         <div className="absolute inset-0 bg-gradient-to-br from-[#0057FF]/60 via-white/30 to-cyan-200/60" />
@@ -125,11 +113,7 @@ const ProjectDetail = () => {
 
       <div className="relative z-10 max-w-6xl mx-auto px-4 py-8">
         {/* Back Button */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.3 }}
-        >
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }}>
           <Link
             to="/portfolio"
             className="inline-flex items-center gap-2 mb-8 text-[#0057FF] hover:text-cyan-600 font-semibold transition-colors"
@@ -139,14 +123,14 @@ const ProjectDetail = () => {
           </Link>
         </motion.div>
 
-        {/* Main Content Container */}
+        {/* Main Card */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5 }}
           className="rounded-[2.5rem] bg-white/40 backdrop-blur-xl shadow-2xl border border-white/30 p-6 md:p-12 overflow-hidden"
         >
-          {/* Project Title and Meta */}
+          {/* Title & Meta */}
           <div className="mb-12">
             <motion.h1
               initial={{ opacity: 0, y: 10 }}
@@ -156,16 +140,16 @@ const ProjectDetail = () => {
             >
               {project.title}
             </motion.h1>
-            
+
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.4, delay: 0.2 }}
               className="flex flex-wrap gap-2 mb-6"
             >
-              {project.tags.map((tag, index) => (
+              {(project.tags || []).map((tag, i) => (
                 <span
-                  key={index}
+                  key={i}
                   className="px-4 py-2 bg-gradient-to-r from-[#0057FF] to-cyan-600 text-white rounded-full text-sm font-semibold"
                 >
                   {tag}
@@ -179,12 +163,8 @@ const ProjectDetail = () => {
               transition={{ duration: 0.4, delay: 0.25 }}
               className="flex flex-col md:flex-row gap-4 md:gap-12 text-gray-700"
             >
-              <div>
-                <span className="font-semibold text-[#22223B]">Client:</span> {project.client}
-              </div>
-              <div>
-                <span className="font-semibold text-[#22223B]">Year:</span> {project.year}
-              </div>
+              <div><span className="font-semibold text-[#22223B]">Client:</span> {project.client}</div>
+              <div><span className="font-semibold text-[#22223B]">Year:</span> {project.year}</div>
             </motion.div>
           </div>
 
@@ -197,21 +177,14 @@ const ProjectDetail = () => {
           >
             <div className="relative rounded-2xl overflow-hidden shadow-xl mb-4 bg-gray-100">
               <img
-                src={(() => {
-                  let imageUrl = project.images[currentImageIndex];
-                  if (imageUrl.startsWith('/uploads/')) {
-                    const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                    imageUrl = `${baseUrl}${imageUrl}`;
-                  }
-                  return imageUrl;
-                })()}
-                alt={project.title}
+                src={resolveImageUrl(images[currentImageIndex])}
+                alt={`${project.title} — image ${currentImageIndex + 1}`}
                 className="w-full h-auto object-contain"
+                onError={(e) => { e.target.src = '/android-chrome-512x512.png'; }}
               />
-              
-              {project.images.length > 1 && (
+
+              {images.length > 1 && (
                 <>
-                  {/* Navigation Buttons */}
                   <button
                     onClick={handlePrevImage}
                     className="absolute left-4 top-1/2 -translate-y-1/2 bg-white/80 hover:bg-white text-[#0057FF] p-3 rounded-full transition-all shadow-lg z-20"
@@ -226,28 +199,21 @@ const ProjectDetail = () => {
                   >
                     <FiArrowRight size={24} />
                   </button>
-
-                  {/* Image Counter */}
                   <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-black/50 backdrop-blur-sm text-white px-4 py-2 rounded-full text-sm font-semibold">
-                    {currentImageIndex + 1} / {project.images.length}
+                    {currentImageIndex + 1} / {images.length}
                   </div>
                 </>
               )}
             </div>
 
-            {/* Image Indicators */}
-            {project.images.length > 1 && (
+            {images.length > 1 && (
               <div className="flex gap-2 justify-center">
-                {project.images.map((_, index) => (
+                {images.map((_, i) => (
                   <button
-                    key={index}
-                    onClick={() => setCurrentImageIndex(index)}
-                    className={`w-3 h-3 rounded-full transition-all ${
-                      index === currentImageIndex
-                        ? 'bg-[#0057FF] w-8'
-                        : 'bg-gray-400 hover:bg-gray-500'
-                    }`}
-                    aria-label={`Go to image ${index + 1}`}
+                    key={i}
+                    onClick={() => setCurrentImageIndex(i)}
+                    className={`h-3 rounded-full transition-all ${i === currentImageIndex ? 'bg-[#0057FF] w-8' : 'w-3 bg-gray-400 hover:bg-gray-500'}`}
+                    aria-label={`Go to image ${i + 1}`}
                   />
                 ))}
               </div>
@@ -261,74 +227,63 @@ const ProjectDetail = () => {
             transition={{ duration: 0.5, delay: 0.4 }}
             className="grid md:grid-cols-2 gap-12 mb-12"
           >
-            {/* Left Column - Overview */}
             <div>
               <h2 className="text-2xl font-bold text-[#22223B] mb-4">Project Overview</h2>
-              <p className="text-gray-700 leading-relaxed mb-8">
-                {project.fullDescription}
-              </p>
+              <p className="text-gray-700 leading-relaxed mb-8">{project.fullDescription}</p>
             </div>
-
-            {/* Right Column - Challenge & Solution */}
             <div>
               <div className="mb-8">
                 <h3 className="text-xl font-bold text-[#22223B] mb-3 flex items-center gap-2">
-                  <span className="w-2 h-2 bg-[#0057FF] rounded-full"></span>
+                  <span className="w-2 h-2 bg-[#0057FF] rounded-full" />
                   Challenge
                 </h3>
-                <p className="text-gray-700 leading-relaxed">
-                  {project.challenge}
-                </p>
+                <p className="text-gray-700 leading-relaxed">{project.challenge}</p>
               </div>
-
               <div>
                 <h3 className="text-xl font-bold text-[#22223B] mb-3 flex items-center gap-2">
                   <FiCheckCircle className="text-cyan-600" size={20} />
                   Solution
                 </h3>
-                <p className="text-gray-700 leading-relaxed">
-                  {project.solution}
-                </p>
+                <p className="text-gray-700 leading-relaxed">{project.solution}</p>
               </div>
             </div>
           </motion.div>
 
-          {/* Tools & Technologies */}
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.5 }}
-            className="mb-12 pb-12 border-b border-white/30"
-          >
-            <h2 className="text-2xl font-bold text-[#22223B] mb-6">Tools & Technologies</h2>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              {project.tools.map((tool, index) => (
-                <div
-                  key={index}
-                  className="bg-gradient-to-br from-[#0057FF]/10 to-cyan-600/10 border border-[#0057FF]/30 rounded-xl p-4 text-center hover:shadow-lg transition-shadow"
-                >
-                  <p className="font-semibold text-[#22223B]">{tool}</p>
-                </div>
-              ))}
-            </div>
-          </motion.div>
+          {/* Tools */}
+          {project.tools?.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, delay: 0.5 }}
+              className="mb-12 pb-12 border-b border-white/30"
+            >
+              <h2 className="text-2xl font-bold text-[#22223B] mb-6">Tools & Technologies</h2>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {project.tools.map((tool, i) => (
+                  <div
+                    key={i}
+                    className="bg-gradient-to-br from-[#0057FF]/10 to-cyan-600/10 border border-[#0057FF]/30 rounded-xl p-4 text-center hover:shadow-lg transition-shadow"
+                  >
+                    <p className="font-semibold text-[#22223B]">{tool}</p>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          )}
 
-          {/* CTA Section */}
+          {/* CTA */}
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, delay: 0.6 }}
             className="text-center mb-12"
           >
-            <p className="text-gray-700 text-lg mb-6">
-              Interested in a similar project? Let's bring your ideas to life!
-            </p>
+            <p className="text-gray-700 text-lg mb-6">Interested in a similar project? Let's bring your ideas to life!</p>
             <Link
               to="/services"
               className="inline-flex items-center gap-2 px-8 py-4 bg-gradient-to-r from-[#0057FF] to-cyan-600 text-white font-bold rounded-full hover:shadow-lg transition-all hover:scale-105"
             >
-              Start Your Project
-              <FiArrowRight size={20} />
+              Start Your Project <FiArrowRight size={20} />
             </Link>
           </motion.div>
 
@@ -342,25 +297,15 @@ const ProjectDetail = () => {
             >
               <h2 className="text-2xl font-bold text-[#22223B] mb-8">Related Projects</h2>
               <div className="grid md:grid-cols-3 gap-6">
-                {relatedProjects.map((relatedProject, index) => (
-                  <motion.div
-                    key={relatedProject.id}
-                    whileHover={{ scale: 1.05 }}
-                    className="group cursor-pointer"
-                  >
-                    <Link to={`/portfolio/${relatedProject.id}`}>
+                {relatedProjects.map((rel) => (
+                  <motion.div key={rel.id} whileHover={{ scale: 1.05 }} className="group cursor-pointer">
+                    <Link to={`/portfolio/${rel.id}`}>
                       <div className="relative rounded-2xl overflow-hidden mb-4 h-64 shadow-lg">
                         <img
-                          src={(() => {
-                            let imageUrl = relatedProject.image;
-                            if (imageUrl.startsWith('/uploads/')) {
-                              const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                              imageUrl = `${baseUrl}${imageUrl}`;
-                            }
-                            return imageUrl;
-                          })()}
-                          alt={relatedProject.title}
+                          src={resolveImageUrl(rel.image)}
+                          alt={rel.title}
                           className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                          onError={(e) => { e.target.src = '/android-chrome-512x512.png'; }}
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-4">
                           <span className="text-white font-bold flex items-center gap-2">
@@ -368,17 +313,11 @@ const ProjectDetail = () => {
                           </span>
                         </div>
                       </div>
-                      <h3 className="font-bold text-[#22223B] group-hover:text-[#0057FF] transition-colors mb-2">
-                        {relatedProject.title}
-                      </h3>
-                      <p className="text-sm text-gray-600 mb-3 line-clamp-2">
-                        {relatedProject.desc}
-                      </p>
+                      <h3 className="font-bold text-[#22223B] group-hover:text-[#0057FF] transition-colors mb-2">{rel.title}</h3>
+                      <p className="text-sm text-gray-600 mb-3 line-clamp-2">{rel.desc}</p>
                       <div className="flex flex-wrap gap-1">
-                        {relatedProject.tags.slice(0, 2).map((tag, idx) => (
-                          <span key={idx} className="text-xs bg-[#0057FF]/20 text-[#0057FF] px-2 py-1 rounded">
-                            {tag}
-                          </span>
+                        {(rel.tags || []).slice(0, 2).map((tag, i) => (
+                          <span key={i} className="text-xs bg-[#0057FF]/20 text-[#0057FF] px-2 py-1 rounded">{tag}</span>
                         ))}
                       </div>
                     </Link>
@@ -389,7 +328,7 @@ const ProjectDetail = () => {
           )}
         </motion.div>
 
-        {/* Share Section */}
+        {/* Share */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -399,27 +338,24 @@ const ProjectDetail = () => {
           <p className="text-gray-700 font-semibold mb-4">Share this project</p>
           <div className="flex justify-center gap-4">
             <a
-              href={`https://twitter.com/intent/tweet?text=Check%20out%20this%20amazing%20project:%20${project.title}`}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={`https://twitter.com/intent/tweet?text=Check%20out%20this%20project:%20${encodeURIComponent(project.title)}`}
+              target="_blank" rel="noopener noreferrer"
               className="p-3 bg-white/40 hover:bg-white/60 text-[#0057FF] rounded-full transition-all shadow-lg hover:shadow-xl"
               aria-label="Share on Twitter"
             >
               <FiTwitter size={20} />
             </a>
             <a
-              href={`https://www.facebook.com/sharer/sharer.php?u=${window.location.href}`}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(window.location.href)}`}
+              target="_blank" rel="noopener noreferrer"
               className="p-3 bg-white/40 hover:bg-white/60 text-[#0057FF] rounded-full transition-all shadow-lg hover:shadow-xl"
               aria-label="Share on Facebook"
             >
               <FiFacebook size={20} />
             </a>
             <a
-              href={`https://www.linkedin.com/sharing/share-offsite/?url=${window.location.href}`}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(window.location.href)}`}
+              target="_blank" rel="noopener noreferrer"
               className="p-3 bg-white/40 hover:bg-white/60 text-[#0057FF] rounded-full transition-all shadow-lg hover:shadow-xl"
               aria-label="Share on LinkedIn"
             >

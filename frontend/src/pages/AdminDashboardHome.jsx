@@ -2,15 +2,16 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { FiImage, FiTool, FiUser, FiArrowRight, FiMail } from 'react-icons/fi';
-import axios from 'axios';
-import { projectsAPI, servicesAPI, profileAPI } from '../services/api';
+import { projectsAPI, servicesAPI, profileAPI, serviceRequestsAPI } from '../services/api';
 import AdminDashboard from '../components/AdminDashboard';
 
 const AdminDashboardHome = () => {
   const [stats, setStats] = useState({
     projects: 0,
     services: 0,
-    profile: null
+    profile: null,
+    totalRequests: 0,
+    pendingRequests: 0,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -23,37 +24,29 @@ const AdminDashboardHome = () => {
     try {
       setLoading(true);
       setError(null);
-      
-      const token = localStorage.getItem('adminToken');
+
       const [projectsRes, servicesRes, profileRes, requestsRes] = await Promise.all([
-        projectsAPI.getAll(),
+        projectsAPI.getAll({ limit: 1 }),          // only need the total count
         servicesAPI.getAll(),
         profileAPI.get(),
-        axios.get(
-          `${process.env.REACT_APP_API_URL}/service-requests`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        ).catch(() => ({ data: { requests: [] } }))
+        serviceRequestsAPI.getAll({ limit: 1 }).catch(() => ({ data: { total: 0, requests: [] } })),
       ]);
 
-      const requests = requestsRes.data?.requests || [];
-      const pendingCount = requests.filter(r => r.status === 'pending').length;
+      const totalRequests   = requestsRes.data?.total   ?? 0;
+      const requests        = requestsRes.data?.requests ?? [];
+      const pendingRequests = requests.filter((r) => r.status === 'pending').length;
 
       setStats({
-        projects: projectsRes.data?.projects?.length || projectsRes.data?.length || 0,
-        services: servicesRes.data?.length || 0,
-        profile: profileRes.data,
-        totalRequests: requests.length,
-        pendingRequests: pendingCount
+        projects:       projectsRes.data?.total  || 0,
+        services:       servicesRes.data?.length || 0,
+        profile:        profileRes.data,
+        totalRequests,
+        pendingRequests,
       });
     } catch (error) {
       console.error('Error fetching stats:', error);
       setError(error.message);
-      // Set default values so page doesn't appear broken
-      setStats({
-        projects: 0,
-        services: 0,
-        profile: null
-      });
+      setStats({ projects: 0, services: 0, profile: null, totalRequests: 0, pendingRequests: 0 });
     } finally {
       setLoading(false);
     }
