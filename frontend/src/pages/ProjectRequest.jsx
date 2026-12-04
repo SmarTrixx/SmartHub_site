@@ -62,10 +62,10 @@ const ProjectRequest = () => {
     'tech-support': 'Tech Support'
   };
   
-  const preselectedService = serviceParam ? serviceMap[serviceParam] : '';
-  
-  const [step, setStep] = useState(preselectedService ? 'form' : 'service'); // Skip service selection if preloaded
-  const [selectedService, setSelectedService] = useState(preselectedService);
+  const preselectedService = serviceParam ? (serviceMap[serviceParam] || '') : '';
+
+  const [step, setStep] = useState('form'); // always show the form
+  const [selectedService, setSelectedService] = useState(preselectedService || 'Graphics Design');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [attachedFiles, setAttachedFiles] = useState([]);

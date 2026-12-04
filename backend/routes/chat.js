@@ -82,7 +82,12 @@ Website: ${siteUrl}
 - Portfolio / Projects: ${siteUrl}/portfolio
 - Services: ${siteUrl}/services
 - Contact: ${siteUrl}/contact
-- Get a quote / Project request: ${siteUrl}/project-request
+- Start a Graphics Design project: ${siteUrl}/project-request?service=graphics
+- Start a Software Development project: ${siteUrl}/project-request?service=software
+- Start a Branding project: ${siteUrl}/project-request?service=branding
+- Start an Automation project: ${siteUrl}/project-request?service=automation
+- Start a Tech Support request: ${siteUrl}/project-request?service=tech-support
+- General project request (all services): ${siteUrl}/project-request
 - About: ${siteUrl}/about
 
 ## Our services
@@ -93,7 +98,7 @@ ${projectList || 'Visit our Portfolio page to see our work.'}
 
 ## Rules
 1. When a user asks about a specific type of work, suggest 1-3 relevant projects from the list above with their detail page links.
-2. When a user wants to start a project, direct them to ${siteUrl}/project-request
+2. When a user wants to start a project, ask what type of service they need and direct them to the matching URL (e.g. ${siteUrl}/project-request?service=graphics for design work, ${siteUrl}/project-request?service=software for development).
 3. When a user wants to contact us, provide the email AND the contact page link.
 4. NEVER invent project names, prices, or timelines not listed above.
 5. If asked about pricing, say we tailor quotes to each project and invite them to submit a request.
@@ -171,19 +176,22 @@ router.post('/', rateLimit, async (req, res) => {
         const result = await chat.sendMessage(history[history.length - 1].content);
         return result.response.text();
       } catch (err) {
-        const msg = err.message || '';
-        const is503 = msg.includes('503') || msg.includes('Service Unavailable') || msg.includes('high demand');
-        const is404 = msg.includes('404') || msg.includes('not found');
+        const msg    = err.message || '';
+        const is503  = msg.includes('503') || msg.includes('Service Unavailable') || msg.includes('high demand');
+        const is404  = msg.includes('404') || msg.includes('not found');
+        // History format errors are transient — the history heals itself as conversation grows
+        const isHistoryErr = msg.includes('First content') || msg.includes('role') || msg.includes('history');
 
         console.warn(`Chat Gemini model "${modelName}" failed:`, msg.slice(0, 120));
         lastErr = err;
 
-        // 404 = wrong model name — skip to next immediately
-        // 503 = temporary overload — wait 1 s before trying next model
         if (is503 && i < GEMINI_CHAT_MODELS.length - 1) {
+          // Overloaded — wait 1s then try next model
           await new Promise(r => setTimeout(r, 1000));
-        } else if (!is404 && !is503) {
-          // Unknown error — stop trying, surface it immediately
+        } else if (is404 || isHistoryErr) {
+          // Wrong model name or history format — skip to next model immediately
+        } else {
+          // Unknown error — stop trying
           break;
         }
       }
