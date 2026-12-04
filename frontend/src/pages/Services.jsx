@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { services as defaultServices } from "../data/services";
 import { Link } from "react-router-dom";
-import axios from 'axios';
+import { api } from '../services/api';
 
 // Map service title to URL parameter
 const getServiceParam = (serviceTitle) => {
@@ -23,8 +23,7 @@ const Services = () => {
   useEffect(() => {
     const fetchServices = async () => {
       try {
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.get(`${apiUrl}/services`);
+        const response = await api.get('/services');
         if (response.data && response.data.length > 0) {
           // Convert emoji icons to proper display
           const formattedServices = response.data.map(service => ({

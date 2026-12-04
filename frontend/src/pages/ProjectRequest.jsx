@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { FiCheckCircle, FiAlertCircle } from 'react-icons/fi';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import axios from 'axios';
+import { serviceRequestsAPI } from '../services/api';
 
 // Image compression utility (shared with admin)
 const compressImageToWebP = (file, quality = 0.85, lossless = true) => {
@@ -203,15 +203,7 @@ const ProjectRequest = () => {
         formDataObj.append('attachments', file);
       });
 
-      const response = await axios.post(
-        `${process.env.REACT_APP_API_URL}/service-requests`,
-        formDataObj,
-        {
-          headers: {
-            'Content-Type': 'multipart/form-data'
-          }
-        }
-      );
+      const response = await serviceRequestsAPI.create(formDataObj);
 
       console.log('✅ Service request submitted:', response.data);
       
@@ -225,7 +217,12 @@ const ProjectRequest = () => {
       setMessage({ type: 'success', text: successMsg, emailSent });
     } catch (error) {
       console.error('Error:', error);
-      setMessage({ type: 'error', text: error.response?.data?.message || 'Failed to submit request' });
+      const isTimeout = error.code === 'ECONNABORTED';
+      const errorText = isTimeout
+        ? 'The server is taking longer than usual. Please wait a moment and try again.'
+        : error.response?.data?.message || 'Failed to submit request. Please try again.';
+      setMessage({ type: 'error', text: errorText });
+    } finally {
       setLoading(false);
     }
   };

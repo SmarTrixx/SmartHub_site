@@ -1,7 +1,5 @@
 import { useState, useEffect } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import axios from 'axios';
-// import { AiFillTikTok } from "react-icons/ai";
 import { FaTiktok } from "react-icons/fa";
 import { 
   FiGithub, 
@@ -12,6 +10,7 @@ import {
   FiArrowUp
 } from 'react-icons/fi';
 import { motion } from 'framer-motion';
+import { profileAPI } from '../services/api';
 
 const navLinks = [
   { to: '/', label: 'Home' },
@@ -74,8 +73,7 @@ const Footer = () => {
   useEffect(() => {
     const fetchSocialLinks = async () => {
       try {
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.get(`${apiUrl}/profile`);
+        const response = await profileAPI.get();
         if (response.data) {
           const links = response.data.socialLinks || {};
           const updatedSocials = [];

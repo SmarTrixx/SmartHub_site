@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { FiSettings, FiMail, FiCheckCircle, FiAlertCircle, FiWifiOff } from 'react-icons/fi';
 import { motion } from 'framer-motion';
-import axios from 'axios';
+import { adminSettingsAPI } from '../services/api';
 
 const AdminSettings = () => {
   const [settings, setSettings] = useState(null);
@@ -9,20 +9,16 @@ const AdminSettings = () => {
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const apiUrl = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
-
   useEffect(() => {
     fetchSettings();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiUrl]);
+  }, []);
 
   const fetchSettings = async () => {
     try {
       setLoading(true);
       setError(null);
-      const response = await axios.get(`${apiUrl}/admin/settings`, {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
-      });
+      const response = await adminSettingsAPI.get();
       if (response.data.success) {
         setSettings(response.data);
       }
@@ -37,9 +33,7 @@ const AdminSettings = () => {
   const handleRefresh = async () => {
     try {
       setRefreshing(true);
-      const response = await axios.get(`${apiUrl}/admin/settings/email-status`, {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('adminToken')}` }
-      });
+      const response = await adminSettingsAPI.emailStatus();
       if (response.data.success) {
         setSettings(prev => ({
           ...prev,

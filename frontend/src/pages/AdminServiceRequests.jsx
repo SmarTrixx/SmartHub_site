@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { FiCheckCircle, FiAlertCircle, FiChevronDown, FiSearch, FiX } from 'react-icons/fi';
-import axios from 'axios';
+import { serviceRequestsAPI } from '../services/api';
 import AdminDashboard from '../components/AdminDashboard';
 
 const AdminServiceRequests = () => {
@@ -22,13 +22,7 @@ const AdminServiceRequests = () => {
 
   const fetchRequests = async () => {
     try {
-      const token = localStorage.getItem('adminToken');
-      const response = await axios.get(
-        `${process.env.REACT_APP_API_URL}/service-requests`,
-        {
-          headers: { Authorization: `Bearer ${token}` }
-        }
-      );
+      const response = await serviceRequestsAPI.getAll();
       setRequests(response.data.requests || []);
       setLoading(false);
     } catch (error) {
@@ -46,20 +40,13 @@ const AdminServiceRequests = () => {
     }
 
     try {
-      const token = localStorage.getItem('adminToken');
       const adminMessage = statusMessages[requestId] || '';
       
-      const response = await axios.put(
-        `${process.env.REACT_APP_API_URL}/service-requests/${requestId}/status`,
-        { 
-          status: newStatus, 
-          message: statusMessage,
-          adminMessage: adminMessage
-        },
-        {
-          headers: { Authorization: `Bearer ${token}` }
-        }
-      );
+      const response = await serviceRequestsAPI.updateStatus(requestId, {
+        status: newStatus,
+        message: statusMessage,
+        adminMessage
+      });
       
       // Show real email status from backend
       if (response.data.emailSent) {

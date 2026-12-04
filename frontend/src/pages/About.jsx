@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import axios from "axios";
+import { profileAPI, getAssetUrl } from '../services/api';
 
 const defaultStats = [
   { value: "50+", label: "Projects Delivered" },
@@ -34,8 +34,7 @@ const About = () => {
     const fetchProfile = async () => {
       try {
         setLoading(true);
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.get(`${apiUrl}/profile`);
+        const response = await profileAPI.get();
         
         if (response.data) {
           setProfile(response.data);
@@ -161,35 +160,34 @@ const About = () => {
           Meet Our Team
         </h2>
         <div className="flex flex-col md:flex-row gap-8 justify-center items-center">
-          {team.map((member, idx) => (
-            <div
-              key={idx}
-              className="bg-white/60 backdrop-blur-lg rounded-[3rem] shadow-lg p-6 flex flex-col items-center w-72 border border-white/30"
-            >
-              <img
-                src={(() => {
-                  let imageUrl = member.avatar;
-                  if (imageUrl && imageUrl.startsWith('/uploads/')) {
-                    const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-                    imageUrl = `${baseUrl}${imageUrl}`;
-                  }
-                  return imageUrl || '/android-chrome-512x512.png';
-                })()}
-                alt={member.name}
-                className="w-24 h-24 rounded-full object-cover mb-4 border-4 border-[#0057FF]/20 shadow"
-                onError={(e) => {
-                  e.target.src = '/android-chrome-512x512.png';
-                }}
-              />
-              <h3 className="font-bold text-xl text-[#22223B] mb-1">
-                {member.name}
-              </h3>
-              <div className="text-[#0057FF] font-medium mb-2">
-                {member.role}
+          {team.map((member, idx) => {
+            let imageUrl = member.avatar;
+            if (imageUrl && imageUrl.startsWith('/uploads/')) {
+              imageUrl = getAssetUrl(imageUrl);
+            }
+            return (
+              <div
+                key={idx}
+                className="bg-white/60 backdrop-blur-lg rounded-[3rem] shadow-lg p-6 flex flex-col items-center w-72 border border-white/30"
+              >
+                <img
+                  src={imageUrl}
+                  alt={member.name}
+                  className="w-24 h-24 rounded-full object-cover mb-4 border-4 border-[#0057FF]/20 shadow"
+                  onError={(e) => {
+                    e.target.src = '/android-chrome-512x512.png';
+                  }}
+                />
+                <h3 className="font-bold text-xl text-[#22223B] mb-1">
+                  {member.name}
+                </h3>
+                <div className="text-[#0057FF] font-medium mb-2">
+                  {member.role}
+                </div>
+                <p className="text-gray-600 text-center">{member.bio}</p>
               </div>
-              <p className="text-gray-600 text-center">{member.bio}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

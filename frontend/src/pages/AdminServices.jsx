@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { FiPlus, FiEdit2, FiTrash2, FiCheckCircle, FiAlertCircle, FiTool } from 'react-icons/fi';
-import axios from 'axios';
+import { servicesAPI } from '../services/api';
 import AdminDashboard from '../components/AdminDashboard';
 
 const AdminServices = () => {
@@ -27,10 +27,7 @@ const AdminServices = () => {
 
   const fetchServices = async () => {
     try {
-      const token = localStorage.getItem('adminToken');
-      const response = await axios.get(`${process.env.REACT_APP_API_URL}/services`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await servicesAPI.getAll();
       setServices(response.data);
       setLoading(false);
     } catch (error) {
@@ -50,22 +47,13 @@ const AdminServices = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('adminToken');
 
     try {
       if (editingService) {
-        await axios.put(
-          `${process.env.REACT_APP_API_URL}/services/${editingService.id}`,
-          formData,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
+        await servicesAPI.update(editingService.id, formData);
         setMessage({ type: 'success', text: 'Service updated successfully!' });
       } else {
-        await axios.post(
-          `${process.env.REACT_APP_API_URL}/services`,
-          formData,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
+        await servicesAPI.create(formData);
         setMessage({ type: 'success', text: 'Service created successfully!' });
       }
 
@@ -98,12 +86,8 @@ const AdminServices = () => {
   const handleDelete = async (serviceId) => {
     if (!window.confirm('Are you sure you want to delete this service?')) return;
 
-    const token = localStorage.getItem('adminToken');
     try {
-      await axios.delete(
-        `${process.env.REACT_APP_API_URL}/services/${serviceId}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
+      await servicesAPI.delete(serviceId);
       setMessage({ type: 'success', text: 'Service deleted successfully!' });
       fetchServices();
       setTimeout(() => setMessage(''), 3000);

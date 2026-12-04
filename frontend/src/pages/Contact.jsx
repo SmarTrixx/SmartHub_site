@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { FiSend, FiMapPin, FiPhone, FiMail, FiCheckCircle, FiAlertCircle, FiTwitter, FiFacebook, FiInstagram, FiLinkedin } from 'react-icons/fi';
 import { FaTiktok } from 'react-icons/fa';
 import { motion } from 'framer-motion';
-import axios from 'axios';
+import { profileAPI, contactAPI } from '../services/api';
 
 const Contact = () => {
   const [formData, setFormData] = useState({
@@ -33,8 +33,7 @@ const Contact = () => {
   useEffect(() => {
     const fetchContactInfo = async () => {
       try {
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.get(`${apiUrl}/profile`);
+        const response = await profileAPI.get();
         if (response.data) {
           const links = response.data.socialLinks || {};
           setContactInfo(prev => ({
@@ -95,16 +94,10 @@ const Contact = () => {
       // Clear any previous submission errors
       setErrors({});
       try {
-        const apiUrl = process.env.REACT_APP_API_URL || "http://localhost:5000/api";
-        const response = await axios.post(`${apiUrl}/contact`, {
+        const response = await contactAPI.send({
           name: formData.name,
           email: formData.email,
           message: formData.message
-        }, {
-          timeout: 15000, // 15 second timeout
-          headers: {
-            'Content-Type': 'application/json'
-          }
         });
 
         if (response.data.success) {
