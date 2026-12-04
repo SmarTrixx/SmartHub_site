@@ -147,7 +147,8 @@ router.post('/', rateLimit, async (req, res) => {
     const GEMINI_CHAT_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
 
     let lastErr;
-    for (const modelName of GEMINI_CHAT_MODELS) {
+    for (let i = 0; i < GEMINI_CHAT_MODELS.length; i++) {
+      const modelName = GEMINI_CHAT_MODELS[i];
       try {
         const model = genAI.getGenerativeModel({
           model: modelName,
@@ -170,8 +171,21 @@ router.post('/', rateLimit, async (req, res) => {
         const result = await chat.sendMessage(history[history.length - 1].content);
         return result.response.text();
       } catch (err) {
-        console.warn(`Chat Gemini model "${modelName}" failed:`, err.message);
+        const msg = err.message || '';
+        const is503 = msg.includes('503') || msg.includes('Service Unavailable') || msg.includes('high demand');
+        const is404 = msg.includes('404') || msg.includes('not found');
+
+        console.warn(`Chat Gemini model "${modelName}" failed:`, msg.slice(0, 120));
         lastErr = err;
+
+        // 404 = wrong model name — skip to next immediately
+        // 503 = temporary overload — wait 1 s before trying next model
+        if (is503 && i < GEMINI_CHAT_MODELS.length - 1) {
+          await new Promise(r => setTimeout(r, 1000));
+        } else if (!is404 && !is503) {
+          // Unknown error — stop trying, surface it immediately
+          break;
+        }
       }
     }
     throw lastErr;
@@ -222,9 +236,11 @@ router.post('/', rateLimit, async (req, res) => {
     return res.json({ reply: reply.trim() });
   } catch (err) {
     console.error('Chat error:', err.message);
-    return res.status(500).json({
-      reply: "I'm having a bit of trouble right now. Please try again in a moment, or reach us directly at smarthubzstudio@gmail.com.",
-    });
+    const isOverload = (err.message || '').includes('503') || (err.message || '').includes('high demand');
+    const friendlyMsg = isOverload
+      ? "The AI service is a bit busy right now — please try again in a moment! Alternatively, feel free to reach us directly at smarthubzstudio@gmail.com."
+      : "I'm having a bit of trouble right now. Please try again in a moment, or reach us directly at smarthubzstudio@gmail.com.";
+    return res.status(500).json({ reply: friendlyMsg });
   }
 });
 

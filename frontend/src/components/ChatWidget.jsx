@@ -60,16 +60,19 @@ const renderMarkdown = (text) => {
       } else {
         if (linkIdx > 0) parts.push(<span key={pKey++}>{remaining.slice(0, linkIdx)}</span>);
         const isInternal = linkMatch[2].includes('smarthubz.vercel.app') || linkMatch[2].startsWith('/');
+        const linkTo = isInternal
+          ? linkMatch[2].replace(/^https?:\/\/smarthubz\.vercel\.app/, '')
+          : linkMatch[2];
         parts.push(
           isInternal ? (
-            <Link key={pKey++} to={linkMatch[2].replace('https://smarthubz.vercel.app', '')}
-              className="text-[#0057FF] underline hover:text-cyan-600 inline-flex items-center gap-0.5">
+            <Link key={pKey++} to={linkTo}
+              className="text-[#0057FF] underline hover:text-cyan-600 break-all">
               {linkMatch[1]}
             </Link>
           ) : (
-            <a key={pKey++} href={linkMatch[2]} target="_blank" rel="noopener noreferrer"
-              className="text-[#0057FF] underline hover:text-cyan-600 inline-flex items-center gap-0.5">
-              {linkMatch[1]} <FiExternalLink size={11} />
+            <a key={pKey++} href={linkTo} target="_blank" rel="noopener noreferrer"
+              className="text-[#0057FF] underline hover:text-cyan-600 break-all inline-flex items-center gap-0.5 flex-wrap">
+              {linkMatch[1]} <FiExternalLink size={11} className="flex-shrink-0" />
             </a>
           )
         );
@@ -124,7 +127,7 @@ const MessageBubble = ({ msg }) => {
           <span className="text-white text-xs font-bold">S</span>
         </div>
       )}
-      <div className={`max-w-[80%] rounded-2xl px-4 py-3 shadow-sm ${
+      <div className={`max-w-[80%] rounded-2xl px-4 py-3 shadow-sm break-words min-w-0 ${
         isUser
           ? 'bg-gradient-to-br from-[#0057FF] to-cyan-600 text-white rounded-br-sm'
           : 'bg-white/80 backdrop-blur border border-white/60 text-gray-800 rounded-bl-sm'
