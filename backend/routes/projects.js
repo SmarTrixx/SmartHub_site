@@ -25,6 +25,103 @@ router.get('/sign-upload', auth, (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// GET /api/projects/admin/:projectId — full document, no status filter (admin)
+// Used by the edit form so drafts/archived projects can still be edited.
+// ---------------------------------------------------------------------------
+router.get('/admin/:projectId', auth, async (req, res) => {
+  try {
+    const project = await Project.findOne({ id: req.params.projectId }).lean();
+    if (!project) return res.status(404).json({ message: 'Project not found' });
+    return res.json(project);
+  } catch (err) {
+    console.error('Error fetching project (admin):', err);
+    return res.status(500).json({ message: 'Error fetching project' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/projects/analyze-image — AI field autofill (admin)
+// Accepts a Cloudinary image URL, sends it to GPT-4o vision, returns
+// structured suggestions for all project text fields.
+// ---------------------------------------------------------------------------
+router.post('/analyze-image', auth, async (req, res) => {
+  const { imageUrl } = req.body;
+  if (!imageUrl) {
+    return res.status(400).json({ message: 'imageUrl is required' });
+  }
+
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) {
+    return res.status(503).json({ message: 'AI analysis is not configured (missing OPENAI_API_KEY)' });
+  }
+
+  try {
+    const { default: OpenAI } = await import('openai');
+    const openai = new OpenAI({ apiKey });
+
+    const prompt = `You are an expert creative director reviewing a portfolio project image.
+Analyse the image carefully and return a JSON object with these exact keys:
+{
+  "title": "A concise, professional project title (3-6 words)",
+  "desc": "A compelling one-sentence summary (max 200 characters)",
+  "fullDescription": "2-3 paragraph professional project description covering what was built, the purpose, and the outcome",
+  "challenge": "1-2 sentences describing the main challenge or problem this project solved",
+  "solution": "1-2 sentences describing the solution or approach taken",
+  "tags": ["tag1", "tag2", "tag3"],
+  "tools": ["tool1", "tool2"],
+  "projectType": "graphic-design | web-development | branding | mobile | other"
+}
+
+Base tags on the visual style and type (e.g. Branding, Logo Design, Web Design, UI/UX, Mobile App, Dashboard, Poster, Flyer, etc.).
+Base tools on what is visibly likely used (e.g. Figma, Adobe Illustrator, Photoshop, React, etc.).
+Return ONLY valid JSON. No markdown, no explanation.`;
+
+    const response = await openai.chat.completions.create({
+      model: 'gpt-4o',
+      max_tokens: 800,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: imageUrl, detail: 'high' } },
+          ],
+        },
+      ],
+    });
+
+    const raw = response.choices[0]?.message?.content?.trim() || '';
+
+    // Strip markdown code fences if model wrapped response despite instructions
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+
+    let suggestions;
+    try {
+      suggestions = JSON.parse(cleaned);
+    } catch {
+      console.error('AI returned non-JSON:', raw);
+      return res.status(502).json({ message: 'AI returned an unexpected response format. Please try again.' });
+    }
+
+    // Normalise arrays to comma strings for the form inputs
+    return res.json({
+      title:           suggestions.title           || '',
+      desc:            suggestions.desc            || '',
+      fullDescription: suggestions.fullDescription || '',
+      challenge:       suggestions.challenge       || '',
+      solution:        suggestions.solution        || '',
+      tags:            Array.isArray(suggestions.tags)  ? suggestions.tags.join(', ')  : (suggestions.tags  || ''),
+      tools:           Array.isArray(suggestions.tools) ? suggestions.tools.join(', ') : (suggestions.tools || ''),
+      projectType:     suggestions.projectType     || '',
+    });
+  } catch (err) {
+    console.error('AI analysis error:', err.message);
+    const status = err.status || 500;
+    return res.status(status).json({ message: `AI analysis failed: ${err.message}` });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // GET /api/projects
 // ---------------------------------------------------------------------------
 router.get('/', async (req, res) => {

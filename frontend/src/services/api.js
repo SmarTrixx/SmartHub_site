@@ -87,14 +87,16 @@ export const authAPI = {
 };
 
 export const projectsAPI = {
-  getAll:       (params)              => api.get('/projects', { params }),
-  getById:      (projectId)           => api.get(`/projects/${projectId}`),
-  getSignature: (folder)              => api.get('/projects/sign-upload', { params: { folder } }),
-  create:       (data)                => api.post('/projects', data),
-  createForm:   (formData)            => api.post('/projects', formData),
-  update:       (projectId, data)     => api.put(`/projects/${projectId}`, data),
-  updateForm:   (projectId, formData) => api.put(`/projects/${projectId}`, formData),
-  delete:       (projectId)           => api.delete(`/projects/${projectId}`),
+  getAll:       (params)          => api.get('/projects', { params }),
+  getById:      (projectId)       => api.get(`/projects/${projectId}`),
+  getByIdAdmin: (projectId)       => api.get(`/projects/admin/${projectId}`),
+  getSignature: (folder)          => api.get('/projects/sign-upload', { params: { folder } }),
+  analyzeImage: (imageUrl)        => api.post('/projects/analyze-image', { imageUrl }),
+  create:       (data)            => api.post('/projects', data),
+  createForm:   (formData)        => api.post('/projects', formData),
+  update:       (projectId, data) => api.put(`/projects/${projectId}`, data),
+  updateForm:   (projectId, fd)   => api.put(`/projects/${projectId}`, fd),
+  delete:       (projectId)       => api.delete(`/projects/${projectId}`),
 };
 
 export const profileAPI = {
