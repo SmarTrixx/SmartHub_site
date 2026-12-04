@@ -132,6 +132,7 @@ import serviceRoutes        from './routes/services.js';
 import contactRoutes        from './routes/contact.js';
 import serviceRequestRoutes from './routes/serviceRequests.js';
 import adminSettingsRoutes  from './routes/adminSettings.js';
+import chatRoutes           from './routes/chat.js';
 import { initializeEmailService } from './services/emailService.js';
 
 app.use('/api/auth',             authRoutes);
@@ -141,6 +142,7 @@ app.use('/api/services',         serviceRoutes);
 app.use('/api/contact',          contactRoutes);
 app.use('/api/service-requests', serviceRequestRoutes);
 app.use('/api/admin/settings',   adminSettingsRoutes);
+app.use('/api/chat',             chatRoutes);
 
 console.log('✅ Routes mounted');
 

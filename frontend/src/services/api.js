@@ -126,6 +126,10 @@ export const contactAPI = {
   send: (data) => api.post('/contact', data),
 };
 
+export const chatAPI = {
+  send: (messages) => api.post('/chat', { messages }),
+};
+
 export const adminSettingsAPI = {
   get:          () => api.get('/admin/settings'),
   emailStatus:  () => api.get('/admin/settings/email-status'),
