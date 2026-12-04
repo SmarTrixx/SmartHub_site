@@ -32,8 +32,9 @@ router.get('/', async (req, res) => {
       profile = created.toObject();
     }
 
-    // Cache profile for 30 s — short because it changes with admin edits
-    res.set('Cache-Control', 'public, s-maxage=30, stale-while-revalidate=120');
+    // Short private cache — allows browser back-navigation to be instant
+    // but does not let CDN cache a cold-start empty response
+    res.set('Cache-Control', 'private, max-age=30');
     return res.json(profile);
   } catch (error) {
     console.error('Error fetching profile:', error);

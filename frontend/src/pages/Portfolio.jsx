@@ -24,21 +24,23 @@ const resolveImageUrl = (url, fallback = '/android-chrome-512x512.png') => {
 
 const Portfolio = () => {
   const [filteredItems, setFilteredItems] = useState([]);
+  // ── Initialise with static data immediately so the grid is never blank ──
+  // Live DB data replaces this once the API resolves.
   const [allItems, setAllItems] = useState(portfolioItems);
   const [activeFilter, setActiveFilter] = useState('All');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedItem, setSelectedItem] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(true);  // true only during first fetch
   const [profile, setProfile] = useState(null);
   const [fullscreenImage, setFullscreenImage] = useState(null);
   const navigate = useNavigate();
 
-  // Fetch projects and profile in parallel
   useEffect(() => {
     let cancelled = false;
 
     const fetchData = async () => {
-      setIsLoading(true);
+      // Don't show skeleton if we already have static items — avoids flash
+      // Only show loading state on first mount when static data is showing
       try {
         const [projectsRes, profileRes] = await Promise.all([
           projectsAPI.getAll({ limit: 100 }),
@@ -47,16 +49,17 @@ const Portfolio = () => {
 
         if (cancelled) return;
 
-        if (projectsRes.data?.projects?.length > 0) {
-          setAllItems(projectsRes.data.projects);
-        } else {
-          setAllItems(portfolioItems);
+        // Only replace static items if the API returned real data
+        const liveProjects = projectsRes.data?.projects;
+        if (Array.isArray(liveProjects) && liveProjects.length > 0) {
+          setAllItems(liveProjects);
         }
+        // If API returned empty array, keep static data — do NOT clear it
 
         setProfile(profileRes.data || null);
       } catch (error) {
-        console.error('Error fetching portfolio data:', error);
-        if (!cancelled) setAllItems(portfolioItems);
+        // After all retries failed — keep static data, don't show empty state
+        console.error('Portfolio: API unavailable after retries, showing static data', error.message);
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -175,7 +178,7 @@ const Portfolio = () => {
           </div>
 
           {/* Portfolio Grid */}
-          {isLoading ? (
+          {isLoading && allItems.length === 0 ? (
             <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
               {[...Array(6)].map((_, i) => (
                 <div key={i} className="bg-white rounded-3xl shadow-md border border-gray-100 overflow-hidden">
@@ -241,7 +244,7 @@ const Portfolio = () => {
                     <p className="text-gray-700 mb-4 flex-1 line-clamp-3">{item.desc}</p>
                     <div className="mt-auto flex items-center justify-between">
                       <Link
-                        to={item.link}
+                        to={item.link || `/portfolio/${item.id}`}
                         className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
                       >
                         View Project

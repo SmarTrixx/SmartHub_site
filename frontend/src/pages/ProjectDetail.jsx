@@ -59,17 +59,17 @@ const ProjectDetail = () => {
       } catch (err) {
         if (cancelled) return;
 
-        // Fall back to static data for projects not yet in the DB
+        // Fall back to static data for projects not yet in the DB or API failures
         const staticProject = portfolioItems.find((p) => p.id === projectId);
         if (staticProject) {
           setProject(staticProject);
           const related = portfolioItems
-            .filter((p) => p.id !== staticProject.id && p.tags.some((t) => staticProject.tags.includes(t)))
+            .filter((p) => p.id !== staticProject.id && p.tags?.some((t) => staticProject.tags?.includes(t)))
             .slice(0, 3);
           setRelatedProjects(related);
-        } else {
-          navigate('/portfolio', { replace: true });
         }
+        // Don't navigate away — show whatever we have, even if empty
+        // The user can go back themselves
       } finally {
         if (!cancelled) setIsLoading(false);
       }

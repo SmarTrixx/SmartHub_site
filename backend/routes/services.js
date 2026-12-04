@@ -15,9 +15,8 @@ router.get('/', async (req, res) => {
       .sort({ order: 1 })
       .lean();
 
-    // Cache public service list for 60 s
     if (!isAdmin) {
-      res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+      res.set('Cache-Control', 'private, max-age=60');
     }
 
     return res.json(services);

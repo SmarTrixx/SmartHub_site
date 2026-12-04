@@ -10,10 +10,12 @@ export const API_BASE_URL = rawBase.replace(/\/$/, '');
 const api = axios.create({
   baseURL: API_BASE_URL,
   headers: { 'Content-Type': 'application/json' },
-  timeout: 20000,
+  timeout: 30000, // 30 s — Atlas free tier can take up to 15 s on cold start
 });
 
-// Attach auth token to every request
+// ---------------------------------------------------------------------------
+// Request interceptor — attach auth token
+// ---------------------------------------------------------------------------
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('adminToken');
@@ -26,18 +28,42 @@ api.interceptors.request.use(
 // ---------------------------------------------------------------------------
 // Response interceptor
 // ---------------------------------------------------------------------------
-// 1. On 503 (cold-start DB not ready yet) retry once after 1.5 s.
-// 2. On 401 clear local auth and redirect to login.
+// Retry logic for transient failures:
+//   - 503  → DB still connecting on cold start
+//   - ECONNABORTED / timeout → Lambda took too long to wake
+//   - ECONNRESET / network error → edge hiccup
+//
+// Strategy: up to 3 retries, exponential backoff: 2s → 4s → 8s
 // ---------------------------------------------------------------------------
+const RETRY_DELAYS = [2000, 4000, 8000]; // ms between attempts
+
+const isRetryable = (error) => {
+  const status = error.response?.status;
+  if (status === 503) return true;
+  if (status === 502) return true; // Vercel gateway timeout
+  if (!error.response) return true; // network / timeout — no response at all
+  return false;
+};
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const { config, response } = error;
 
-    // Retry once on 503, but only if we haven't already retried
-    if (response?.status === 503 && !config._retried) {
-      config._retried = true;
-      await new Promise((r) => setTimeout(r, 1500));
+    // Never retry non-idempotent writes (POST/PUT/DELETE mutate data)
+    const method = config?.method?.toUpperCase();
+    const isSafe = method === 'GET' || method === 'HEAD';
+
+    const attempt = config._retryCount || 0;
+
+    if (isSafe && isRetryable(error) && attempt < RETRY_DELAYS.length) {
+      config._retryCount = attempt + 1;
+      const delay = RETRY_DELAYS[attempt];
+      console.warn(
+        `[api] ${method} ${config.url} failed (attempt ${attempt + 1}/${RETRY_DELAYS.length + 1}) — retrying in ${delay}ms…`,
+        response?.status ?? error.code ?? error.message
+      );
+      await new Promise((r) => setTimeout(r, delay));
       return api(config);
     }
 
@@ -62,14 +88,14 @@ export const authAPI = {
 };
 
 export const projectsAPI = {
-  getAll:      (params)              => api.get('/projects', { params }),
-  getById:     (projectId)           => api.get(`/projects/${projectId}`),
-  getSignature:(folder)              => api.get('/projects/sign-upload', { params: { folder } }),
-  create:      (data)                => api.post('/projects', data, { headers: { 'Content-Type': 'application/json' } }),
-  createForm:  (formData)            => api.post('/projects', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
-  update:      (projectId, data)     => api.put(`/projects/${projectId}`, data, { headers: { 'Content-Type': 'application/json' } }),
-  updateForm:  (projectId, formData) => api.put(`/projects/${projectId}`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
-  delete:      (projectId)           => api.delete(`/projects/${projectId}`),
+  getAll:       (params)              => api.get('/projects', { params }),
+  getById:      (projectId)           => api.get(`/projects/${projectId}`),
+  getSignature: (folder)              => api.get('/projects/sign-upload', { params: { folder } }),
+  create:       (data)                => api.post('/projects', data, { headers: { 'Content-Type': 'application/json' } }),
+  createForm:   (formData)            => api.post('/projects', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  update:       (projectId, data)     => api.put(`/projects/${projectId}`, data, { headers: { 'Content-Type': 'application/json' } }),
+  updateForm:   (projectId, formData) => api.put(`/projects/${projectId}`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  delete:       (projectId)           => api.delete(`/projects/${projectId}`),
 };
 
 export const profileAPI = {
@@ -80,11 +106,11 @@ export const profileAPI = {
 };
 
 export const servicesAPI = {
-  getAll:  ()                   => api.get('/services'),
-  getById: (serviceId)          => api.get(`/services/${serviceId}`),
-  create:  (data)               => api.post('/services', data),
-  update:  (serviceId, data)    => api.put(`/services/${serviceId}`, data),
-  delete:  (serviceId)          => api.delete(`/services/${serviceId}`),
+  getAll:  ()                => api.get('/services'),
+  getById: (id)              => api.get(`/services/${id}`),
+  create:  (data)            => api.post('/services', data),
+  update:  (id, data)        => api.put(`/services/${id}`, data),
+  delete:  (id)              => api.delete(`/services/${id}`),
 };
 
 export const serviceRequestsAPI = {

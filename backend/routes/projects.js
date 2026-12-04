@@ -48,7 +48,13 @@ router.get('/', async (req, res) => {
       Project.countDocuments(filter),
     ]);
 
-    res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+    // Do NOT cache the list at the CDN layer.
+    // A cold-start failure during the s-maxage window would poison the cache
+    // and serve "no projects" to every visitor for up to 60 s.
+    // The browser may still use its own short-lived cache (no-store prevents that too,
+    // but we allow revalidation so back-navigation feels instant).
+    res.set('Cache-Control', 'no-store');
+
     return res.json({
       projects,
       totalPages: Math.ceil(total / limit),
@@ -57,6 +63,8 @@ router.get('/', async (req, res) => {
     });
   } catch (err) {
     console.error('Error fetching projects:', err);
+    // Explicitly tell every cache layer not to store errors
+    res.set('Cache-Control', 'no-store');
     return res.status(500).json({ message: 'Error fetching projects' });
   }
 });
@@ -71,12 +79,17 @@ router.get('/:projectId', async (req, res) => {
       { $inc: { viewCount: 1 } },
       { new: true, lean: true }
     );
-    if (!project) return res.status(404).json({ message: 'Project not found' });
+    if (!project) {
+      res.set('Cache-Control', 'no-store');
+      return res.status(404).json({ message: 'Project not found' });
+    }
 
+    // Single project pages are safe to cache — they are immutable until edited
     res.set('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=600');
     return res.json(project);
   } catch (err) {
     console.error('Error fetching project:', err);
+    res.set('Cache-Control', 'no-store');
     return res.status(500).json({ message: 'Error fetching project' });
   }
 });
