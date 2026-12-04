@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import portfolioItems from "../data/portfolio";
-import { FiArrowRight, FiSearch, FiX, FiGithub, FiLinkedin, FiMail, FiZoomIn } from 'react-icons/fi';
+import { FiArrowRight, FiSearch, FiX, FiGithub, FiLinkedin, FiMail, FiZoomIn, FiExternalLink } from 'react-icons/fi';
 import { motion, AnimatePresence } from 'framer-motion';
 import { projectsAPI, profileAPI } from '../services/api';
 
@@ -62,13 +62,13 @@ const Portfolio = () => {
     return () => { cancelled = true; };
   }, []);
 
-  // ── Helper: decide where "View Project" should go ────────────────────────
-  // item.link is an external URL for live projects (https://...) — open in
-  // new tab. For projects without a live link, navigate to the detail page.
-  const getProjectUrl = (item) => ({
-    isExternal: !!(item.link && item.link.startsWith('http')),
-    href: item.link && item.link.startsWith('http') ? item.link : `/portfolio/${item.id}`,
-  });
+  // "View Project" / "View Full Project" always navigates to the detail page.
+  // The live URL is shown separately as a "Live Site" badge.
+  const detailPath = (item) => `/portfolio/${item.id}`;
+
+  // Returns the external live URL if one exists, otherwise null.
+  const liveUrl = (item) =>
+    item.link && item.link.startsWith('http') ? item.link : null;
 
   // Extract all unique tags for filtering
   const allTags = ['All', ...new Set(allItems.flatMap(item => item.tags || []))];
@@ -276,30 +276,30 @@ const Portfolio = () => {
                     <h2 className="font-bold text-xl mb-2 text-[#0057FF]">
                       {item.title}
                     </h2>
-                    <p className="text-gray-700 mb-4 flex-1 line-clamp-3">{item.desc}</p>
+                    <p className="text-gray-700 mb-3 flex-1 line-clamp-3">{item.desc}</p>
+
+                    {/* Live site badge — only shown when a live URL exists */}
+                    {liveUrl(item) && (
+                      <a
+                        href={liveUrl(item)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1.5 mb-3 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full hover:bg-emerald-100 transition-colors w-fit"
+                      >
+                        <FiExternalLink size={11} />
+                        Visit Live Site
+                      </a>
+                    )}
+
                     <div className="mt-auto flex items-center justify-between">
-                      {(() => {
-                        const { isExternal, href } = getProjectUrl(item);
-                        return isExternal ? (
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
-                          >
-                            View Project
-                            <FiArrowRight className="ml-2 transition-transform group-hover/link:translate-x-1" />
-                          </a>
-                        ) : (
-                          <Link
-                            to={href}
-                            className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
-                          >
-                            View Project
-                            <FiArrowRight className="ml-2 transition-transform group-hover/link:translate-x-1" />
-                          </Link>
-                        );
-                      })()}
+                      <Link
+                        to={detailPath(item)}
+                        className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
+                      >
+                        View Project
+                        <FiArrowRight className="ml-2 transition-transform group-hover/link:translate-x-1" />
+                      </Link>
                       {item.date && (
                         <span className="text-sm text-gray-500">
                           {new Date(item.date).toLocaleDateString('en-US', {
@@ -401,12 +401,7 @@ const Portfolio = () => {
               <div className="p-8">
                 <div className="grid md:grid-cols-2 gap-8 mb-8">
                   <div className="rounded-xl overflow-hidden relative group cursor-pointer" onClick={() => {
-                    const { isExternal, href } = getProjectUrl(selectedItem);
-                    if (isExternal) {
-                      window.open(href, '_blank', 'noopener,noreferrer');
-                    } else {
-                      navigate(href);
-                    }
+                    navigate(detailPath(selectedItem));
                     closeModal();
                   }}>
                     <img
@@ -433,7 +428,21 @@ const Portfolio = () => {
                         </span>
                       ))}
                     </div>
-                    <p className="text-gray-700 mb-6">{selectedItem.desc}</p>
+                    <p className="text-gray-700 mb-4">{selectedItem.desc}</p>
+
+                    {/* Live site badge in modal */}
+                    {liveUrl(selectedItem) && (
+                      <a
+                        href={liveUrl(selectedItem)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-2 mb-6 text-sm font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-4 py-2 rounded-full hover:bg-emerald-100 transition-colors"
+                      >
+                        <FiExternalLink size={14} />
+                        Visit Live Site ↗
+                      </a>
+                    )}
 
                     {selectedItem.details && (
                       <div className="space-y-4 mb-6">
@@ -449,14 +458,8 @@ const Portfolio = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        const { isExternal, href } = getProjectUrl(selectedItem);
-                        if (isExternal) {
-                          window.open(href, '_blank', 'noopener,noreferrer');
-                          closeModal();
-                        } else {
-                          navigate(href);
-                          setTimeout(closeModal, 50);
-                        }
+                        navigate(detailPath(selectedItem));
+                        setTimeout(closeModal, 50);
                       }}
                       className="inline-flex items-center px-6 py-3 bg-[#0057FF] text-white rounded-full font-medium hover:bg-[#0047D4] transition-colors cursor-pointer"
                     >

@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import portfolioItems from '../data/portfolio';
 import { motion } from 'framer-motion';
-import { FiArrowLeft, FiArrowRight, FiCheckCircle, FiTwitter, FiFacebook, FiLinkedin } from 'react-icons/fi';
+import { FiArrowLeft, FiArrowRight, FiCheckCircle, FiExternalLink, FiTwitter, FiFacebook, FiLinkedin } from 'react-icons/fi';
 import { projectsAPI } from '../services/api';
 
 /**
@@ -154,10 +154,23 @@ const ProjectDetail = () => {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.4, delay: 0.25 }}
-              className="flex flex-col md:flex-row gap-4 md:gap-12 text-gray-700"
+              className="flex flex-wrap items-center gap-4 md:gap-8 text-gray-700"
             >
               <div><span className="font-semibold text-[#22223B]">Client:</span> {project.client}</div>
               <div><span className="font-semibold text-[#22223B]">Year:</span> {project.year}</div>
+
+              {/* Live site link — shown only when a URL is stored on the project */}
+              {project.link && project.link.startsWith('http') && (
+                <a
+                  href={project.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-full transition-all shadow hover:shadow-md"
+                >
+                  <FiExternalLink size={15} />
+                  Visit Live Site
+                </a>
+              )}
             </motion.div>
           </div>
 

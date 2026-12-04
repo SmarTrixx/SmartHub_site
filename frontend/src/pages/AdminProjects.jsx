@@ -204,6 +204,9 @@ const AdminProjects = () => {
         tags:            s.tags            || prev.tags,
         tools:           s.tools           || prev.tools,
       }));
+      const provider = s.provider === 'gemini' ? 'Gemini' : 'GPT-4o';
+      setAiError(null);
+      showMsg('success', `✨ Fields filled by ${provider} — review and edit before saving.`);
     } catch (err) {
       const msg = err.response?.data?.message || err.message || 'AI analysis failed';
       setAiError(msg);

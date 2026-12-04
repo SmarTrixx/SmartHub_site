@@ -41,25 +41,27 @@ router.get('/admin/:projectId', auth, async (req, res) => {
 
 // ---------------------------------------------------------------------------
 // POST /api/projects/analyze-image — AI field autofill (admin)
-// Accepts a Cloudinary image URL, sends it to GPT-4o vision, returns
-// structured suggestions for all project text fields.
+//
+// Priority:
+//   1. OpenAI GPT-4o   — if OPENAI_API_KEY is set
+//   2. Google Gemini   — if GOOGLE_AI_KEY is set (free tier available)
+//
+// Returns 503 if neither key is configured.
 // ---------------------------------------------------------------------------
 router.post('/analyze-image', auth, async (req, res) => {
   const { imageUrl } = req.body;
-  if (!imageUrl) {
-    return res.status(400).json({ message: 'imageUrl is required' });
+  if (!imageUrl) return res.status(400).json({ message: 'imageUrl is required' });
+
+  const openaiKey = process.env.OPENAI_API_KEY;
+  const geminiKey = process.env.GOOGLE_AI_KEY;
+
+  if (!openaiKey && !geminiKey) {
+    return res.status(503).json({
+      message: 'AI analysis not configured. Add OPENAI_API_KEY or GOOGLE_AI_KEY to your environment variables.',
+    });
   }
 
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    return res.status(503).json({ message: 'AI analysis is not configured (missing OPENAI_API_KEY)' });
-  }
-
-  try {
-    const { default: OpenAI } = await import('openai');
-    const openai = new OpenAI({ apiKey });
-
-    const prompt = `You are an expert creative director reviewing a portfolio project image.
+  const PROMPT = `You are an expert creative director reviewing a portfolio project image.
 Analyse the image carefully and return a JSON object with these exact keys:
 {
   "title": "A concise, professional project title (3-6 words)",
@@ -71,53 +73,105 @@ Analyse the image carefully and return a JSON object with these exact keys:
   "tools": ["tool1", "tool2"],
   "projectType": "graphic-design | web-development | branding | mobile | other"
 }
-
-Base tags on the visual style and type (e.g. Branding, Logo Design, Web Design, UI/UX, Mobile App, Dashboard, Poster, Flyer, etc.).
-Base tools on what is visibly likely used (e.g. Figma, Adobe Illustrator, Photoshop, React, etc.).
+Base tags on visual style and project type (e.g. Branding, Logo Design, Web Design, UI/UX, Mobile App, Dashboard, Poster, Flyer).
+Base tools on what is visibly likely (e.g. Figma, Adobe Illustrator, Photoshop, React).
 Return ONLY valid JSON. No markdown, no explanation.`;
 
+  // ── Normalise raw AI text → structured object ───────────────────────────
+  const parseAiResponse = (raw) => {
+    const cleaned = raw
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+    const s = JSON.parse(cleaned);
+    return {
+      title:           s.title           || '',
+      desc:            s.desc            || '',
+      fullDescription: s.fullDescription || '',
+      challenge:       s.challenge       || '',
+      solution:        s.solution        || '',
+      tags:            Array.isArray(s.tags)  ? s.tags.join(', ')  : (s.tags  || ''),
+      tools:           Array.isArray(s.tools) ? s.tools.join(', ') : (s.tools || ''),
+      projectType:     s.projectType     || '',
+      provider:        '',   // filled in by caller
+    };
+  };
+
+  // ── OpenAI GPT-4o ────────────────────────────────────────────────────────
+  const analyseWithOpenAI = async () => {
+    const { default: OpenAI } = await import('openai');
+    const openai = new OpenAI({ apiKey: openaiKey });
     const response = await openai.chat.completions.create({
       model: 'gpt-4o',
       max_tokens: 800,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: imageUrl, detail: 'high' } },
-          ],
-        },
-      ],
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text',      text: PROMPT },
+          { type: 'image_url', image_url: { url: imageUrl, detail: 'high' } },
+        ],
+      }],
+    });
+    const result = parseAiResponse(response.choices[0]?.message?.content?.trim() || '');
+    result.provider = 'openai';
+    return result;
+  };
+
+  // ── Google Gemini 2.0 Flash ──────────────────────────────────────────────
+  const analyseWithGemini = async () => {
+    const { GoogleGenAI } = await import('@google/genai');
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+
+    // Fetch the image and convert to base64 so we can inline it
+    const imgResponse = await fetch(imageUrl);
+    if (!imgResponse.ok) throw new Error(`Failed to fetch image for Gemini (${imgResponse.status})`);
+    const arrayBuffer = await imgResponse.arrayBuffer();
+    const base64      = Buffer.from(arrayBuffer).toString('base64');
+    const mimeType    = imgResponse.headers.get('content-type') || 'image/jpeg';
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.0-flash',
+      contents: [{
+        parts: [
+          { text: PROMPT },
+          { inlineData: { mimeType, data: base64 } },
+        ],
+      }],
     });
 
-    const raw = response.choices[0]?.message?.content?.trim() || '';
+    const raw    = response.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const result = parseAiResponse(raw);
+    result.provider = 'gemini';
+    return result;
+  };
 
-    // Strip markdown code fences if model wrapped response despite instructions
-    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-
+  // ── Run with priority: OpenAI → Gemini ───────────────────────────────────
+  try {
     let suggestions;
-    try {
-      suggestions = JSON.parse(cleaned);
-    } catch {
-      console.error('AI returned non-JSON:', raw);
-      return res.status(502).json({ message: 'AI returned an unexpected response format. Please try again.' });
+
+    if (openaiKey) {
+      try {
+        suggestions = await analyseWithOpenAI();
+        console.log('✅ AI analysis complete (OpenAI GPT-4o)');
+      } catch (openaiErr) {
+        console.warn('⚠️  OpenAI failed, trying Gemini:', openaiErr.message);
+        if (!geminiKey) throw openaiErr; // no fallback available
+        suggestions = await analyseWithGemini();
+        console.log('✅ AI analysis complete (Gemini fallback)');
+      }
+    } else {
+      suggestions = await analyseWithGemini();
+      console.log('✅ AI analysis complete (Gemini)');
     }
 
-    // Normalise arrays to comma strings for the form inputs
-    return res.json({
-      title:           suggestions.title           || '',
-      desc:            suggestions.desc            || '',
-      fullDescription: suggestions.fullDescription || '',
-      challenge:       suggestions.challenge       || '',
-      solution:        suggestions.solution        || '',
-      tags:            Array.isArray(suggestions.tags)  ? suggestions.tags.join(', ')  : (suggestions.tags  || ''),
-      tools:           Array.isArray(suggestions.tools) ? suggestions.tools.join(', ') : (suggestions.tools || ''),
-      projectType:     suggestions.projectType     || '',
-    });
+    return res.json(suggestions);
   } catch (err) {
     console.error('AI analysis error:', err.message);
-    const status = err.status || 500;
-    return res.status(status).json({ message: `AI analysis failed: ${err.message}` });
+    // Surface helpful messages for common API errors
+    const status = err.status || err.httpStatusCode || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      message: `AI analysis failed: ${err.message}`,
+    });
   }
 });
 
