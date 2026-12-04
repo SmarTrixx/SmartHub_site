@@ -24,13 +24,11 @@ const resolveImageUrl = (url, fallback = '/android-chrome-512x512.png') => {
 
 const Portfolio = () => {
   const [filteredItems, setFilteredItems] = useState([]);
-  // ── Initialise with static data immediately so the grid is never blank ──
-  // Live DB data replaces this once the API resolves.
   const [allItems, setAllItems] = useState(portfolioItems);
   const [activeFilter, setActiveFilter] = useState('All');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedItem, setSelectedItem] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);  // true only during first fetch
+  const [isLoading, setIsLoading] = useState(true);
   const [profile, setProfile] = useState(null);
   const [fullscreenImage, setFullscreenImage] = useState(null);
   const navigate = useNavigate();
@@ -39,8 +37,6 @@ const Portfolio = () => {
     let cancelled = false;
 
     const fetchData = async () => {
-      // Don't show skeleton if we already have static items — avoids flash
-      // Only show loading state on first mount when static data is showing
       try {
         const [projectsRes, profileRes] = await Promise.all([
           projectsAPI.getAll({ limit: 100 }),
@@ -49,16 +45,13 @@ const Portfolio = () => {
 
         if (cancelled) return;
 
-        // Only replace static items if the API returned real data
         const liveProjects = projectsRes.data?.projects;
         if (Array.isArray(liveProjects) && liveProjects.length > 0) {
           setAllItems(liveProjects);
         }
-        // If API returned empty array, keep static data — do NOT clear it
 
         setProfile(profileRes.data || null);
       } catch (error) {
-        // After all retries failed — keep static data, don't show empty state
         console.error('Portfolio: API unavailable after retries, showing static data', error.message);
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -68,6 +61,14 @@ const Portfolio = () => {
     fetchData();
     return () => { cancelled = true; };
   }, []);
+
+  // ── Helper: decide where "View Project" should go ────────────────────────
+  // item.link is an external URL for live projects (https://...) — open in
+  // new tab. For projects without a live link, navigate to the detail page.
+  const getProjectUrl = (item) => ({
+    isExternal: !!(item.link && item.link.startsWith('http')),
+    href: item.link && item.link.startsWith('http') ? item.link : `/portfolio/${item.id}`,
+  });
 
   // Extract all unique tags for filtering
   const allTags = ['All', ...new Set(allItems.flatMap(item => item.tags || []))];
@@ -177,6 +178,40 @@ const Portfolio = () => {
             </div>
           </div>
 
+          {/* Loading banner — shown while fetching live data from DB */}
+          {isLoading && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              className="flex items-center justify-center gap-3 mb-8 py-3 px-6 bg-white/60 backdrop-blur rounded-2xl border border-[#0057FF]/20 shadow-sm w-fit mx-auto"
+            >
+              {/* Pulsing logo */}
+              <img
+                src="/android-chrome-512x512.png"
+                alt=""
+                className="w-7 h-7 rounded-lg animate-pulse"
+              />
+              <span className="text-sm font-medium text-[#0057FF]">Fetching latest projects…</span>
+              {/* Three bouncing dots */}
+              <span className="flex gap-1">
+                {[0, 1, 2].map(i => (
+                  <span
+                    key={i}
+                    className="w-1.5 h-1.5 rounded-full bg-[#0057FF]"
+                    style={{ animation: `bounce 1s ease-in-out ${i * 0.15}s infinite` }}
+                  />
+                ))}
+              </span>
+              <style>{`
+                @keyframes bounce {
+                  0%, 100% { transform: translateY(0); opacity: 0.4; }
+                  50%       { transform: translateY(-5px); opacity: 1; }
+                }
+              `}</style>
+            </motion.div>
+          )}
+
           {/* Portfolio Grid */}
           {isLoading && allItems.length === 0 ? (
             <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
@@ -243,13 +278,28 @@ const Portfolio = () => {
                     </h2>
                     <p className="text-gray-700 mb-4 flex-1 line-clamp-3">{item.desc}</p>
                     <div className="mt-auto flex items-center justify-between">
-                      <Link
-                        to={item.link || `/portfolio/${item.id}`}
-                        className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
-                      >
-                        View Project
-                        <FiArrowRight className="ml-2 transition-transform group-hover/link:translate-x-1" />
-                      </Link>
+                      {(() => {
+                        const { isExternal, href } = getProjectUrl(item);
+                        return isExternal ? (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
+                          >
+                            View Project
+                            <FiArrowRight className="ml-2 transition-transform group-hover/link:translate-x-1" />
+                          </a>
+                        ) : (
+                          <Link
+                            to={href}
+                            className="inline-flex items-center text-[#0057FF] font-semibold hover:underline group/link"
+                          >
+                            View Project
+                            <FiArrowRight className="ml-2 transition-transform group-hover/link:translate-x-1" />
+                          </Link>
+                        );
+                      })()}
                       {item.date && (
                         <span className="text-sm text-gray-500">
                           {new Date(item.date).toLocaleDateString('en-US', {
@@ -351,7 +401,12 @@ const Portfolio = () => {
               <div className="p-8">
                 <div className="grid md:grid-cols-2 gap-8 mb-8">
                   <div className="rounded-xl overflow-hidden relative group cursor-pointer" onClick={() => {
-                    navigate(selectedItem.link || `/portfolio/${selectedItem.id}`);
+                    const { isExternal, href } = getProjectUrl(selectedItem);
+                    if (isExternal) {
+                      window.open(href, '_blank', 'noopener,noreferrer');
+                    } else {
+                      navigate(href);
+                    }
                     closeModal();
                   }}>
                     <img
@@ -394,16 +449,14 @@ const Portfolio = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        console.log('[Portfolio Button] Clicked - item:', selectedItem.id);
-                        const targetPath = selectedItem.link || `/portfolio/${selectedItem.id}`;
-                        console.log('[Portfolio Button] Target:', targetPath);
-                        
-                        // Navigate first, then close modal
-                        navigate(targetPath);
-                        // Add a small delay before closing to ensure navigation starts
-                        setTimeout(() => {
+                        const { isExternal, href } = getProjectUrl(selectedItem);
+                        if (isExternal) {
+                          window.open(href, '_blank', 'noopener,noreferrer');
                           closeModal();
-                        }, 50);
+                        } else {
+                          navigate(href);
+                          setTimeout(closeModal, 50);
+                        }
                       }}
                       className="inline-flex items-center px-6 py-3 bg-[#0057FF] text-white rounded-full font-medium hover:bg-[#0047D4] transition-colors cursor-pointer"
                     >

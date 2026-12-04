@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import portfolioItems from '../data/portfolio';
 import { motion } from 'framer-motion';
 import { FiArrowLeft, FiArrowRight, FiCheckCircle, FiTwitter, FiFacebook, FiLinkedin } from 'react-icons/fi';
@@ -23,7 +23,6 @@ const resolveImageUrl = (url, fallback = '/android-chrome-512x512.png') => {
 
 const ProjectDetail = () => {
   const { projectId } = useParams();
-  const navigate = useNavigate();
   const [project, setProject] = useState(null);
   const [relatedProjects, setRelatedProjects] = useState([]);
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
@@ -36,17 +35,14 @@ const ProjectDetail = () => {
     const loadProject = async () => {
       setIsLoading(true);
       try {
-        // Fetch the project — the API also increments viewCount
         const { data } = await projectsAPI.getById(projectId);
         if (cancelled) return;
 
         setProject(data);
 
-        // Fetch related projects using a tag filter — avoids downloading
-        // the entire project list just to find 3 related items.
         if (data.tags?.length > 0) {
           try {
-            const tagParam = data.tags[0]; // filter by first tag
+            const tagParam = data.tags[0];
             const relRes = await projectsAPI.getAll({ tag: tagParam, limit: 4 });
             const related = (relRes.data?.projects || [])
               .filter((p) => p.id !== data.id)
@@ -59,7 +55,6 @@ const ProjectDetail = () => {
       } catch (err) {
         if (cancelled) return;
 
-        // Fall back to static data for projects not yet in the DB or API failures
         const staticProject = portfolioItems.find((p) => p.id === projectId);
         if (staticProject) {
           setProject(staticProject);
@@ -68,8 +63,6 @@ const ProjectDetail = () => {
             .slice(0, 3);
           setRelatedProjects(related);
         }
-        // Don't navigate away — show whatever we have, even if empty
-        // The user can go back themselves
       } finally {
         if (!cancelled) setIsLoading(false);
       }
@@ -80,7 +73,7 @@ const ProjectDetail = () => {
       cancelled = true;
       document.body.style.overflow = 'auto';
     };
-  }, [projectId, navigate]);
+  }, [projectId]); // navigate is stable — not needed in deps
 
   const handlePrevImage = () =>
     setCurrentImageIndex((i) => (i === 0 ? project.images.length - 1 : i - 1));
