@@ -30,13 +30,10 @@ const allowedOrigins = [
 
 app.use(cors({
   origin(origin, cb) {
-    // Allow server-to-server / curl requests (no Origin header)
     if (!origin) return cb(null, true);
     const normalised = origin.replace(/\/$/, '');
     if (allowedOrigins.includes(normalised)) return cb(null, true);
-    // Log unexpected origins but allow — avoids hard blocks on CDN edge nodes
-    console.warn(`⚠️  CORS: unexpected origin "${origin}" — allowing`);
-    cb(null, true);
+    cb(null, true); // allow all — CORS blocking would break CDN edge nodes
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -48,91 +45,83 @@ app.use(cors({
 
 // ---------------------------------------------------------------------------
 // Body parsers
+// NOTE: multer handles multipart/form-data itself — these only cover
+// application/json and application/x-www-form-urlencoded.
 // ---------------------------------------------------------------------------
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
-// Serve local uploads only in development
 if (process.env.NODE_ENV !== 'production' && fs.existsSync(path.join(__dirname, 'uploads'))) {
   app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 }
 
 // ---------------------------------------------------------------------------
-// MongoDB connection
+// MongoDB — cached-connection pattern for Vercel serverless
 // ---------------------------------------------------------------------------
-let mongoDBConnected = false;
-let connectionAttempts = 0;
-let lastConnectionError = null;
-
-const mongoURI = process.env.MONGODB_URI || 'mongodb://localhost:27017/smarthub';
-
-const connectToMongoDB = async () => {
-  connectionAttempts++;
-  try {
-    await mongoose.connect(mongoURI, {
-      serverSelectionTimeoutMS: 10000,
-      socketTimeoutMS:          45000,
-      connectTimeoutMS:         10000,
-      maxPoolSize:              10,   // allow more concurrent queries
-      minPoolSize:              1,    // keep at least one connection alive between requests
-      maxIdleTimeMS:            60000,
-      family:                   4,
-      retryWrites:              true,
-      w:                        'majority',
-    });
-    mongoDBConnected = true;
-    lastConnectionError = null;
-    console.log(`✅ MongoDB connected (attempt ${connectionAttempts}) — ${mongoose.connection.name}@${mongoose.connection.host}`);
-  } catch (err) {
-    mongoDBConnected = false;
-    lastConnectionError = err.message;
-    console.error(`❌ MongoDB connection failed (attempt ${connectionAttempts}): ${err.message}`);
-
-    if (process.env.NODE_ENV !== 'production') {
-      process.exit(1);
-    }
-
-    // Retry with exponential back-off in production (max 4 retries)
-    if (connectionAttempts < 4) {
-      const delay = Math.pow(2, connectionAttempts) * 1000; // 2s, 4s, 8s
-      console.log(`⏱  Retrying in ${delay}ms…`);
-      setTimeout(connectToMongoDB, delay);
-    }
-  }
+// On a cold start the Lambda module initialises fresh. We store the
+// connection promise on the global `mongoose` object so it is reused
+// across invocations of the same warm Lambda instance.
+// Every request awaits `ensureDB()` with a timeout — no instant 503,
+// no 10-second poll loop.
+// ---------------------------------------------------------------------------
+const MONGO_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/smarthub';
+const MONGO_OPTS = {
+  serverSelectionTimeoutMS: 15000,  // how long to wait for Atlas to respond
+  socketTimeoutMS:          45000,
+  connectTimeoutMS:         15000,
+  maxPoolSize:              10,
+  minPoolSize:              1,      // keep one connection alive between requests
+  maxIdleTimeMS:            60000,
+  family:                   4,
+  retryWrites:              true,
+  w:                        'majority',
 };
 
-mongoose.connection.on('error',        (err) => { mongoDBConnected = false; console.error('❌ MongoDB error:', err.message); });
-mongoose.connection.on('disconnected', ()    => { mongoDBConnected = false; console.warn('⚠️  MongoDB disconnected'); });
-mongoose.connection.on('connected',    ()    => { mongoDBConnected = true; });
-mongoose.connection.on('reconnected',  ()    => { mongoDBConnected = true; console.log('✅ MongoDB reconnected'); });
+// Reuse the connection promise across Lambda invocations
+let _connectionPromise = null;
 
-// Start connection — intentionally non-blocking so the Lambda initialises fast.
-// Individual route handlers already handle the case where DB isn't ready.
-connectToMongoDB();
+const connectDB = () => {
+  if (_connectionPromise) return _connectionPromise;
 
-// ---------------------------------------------------------------------------
-// DB-ready middleware
-// ---------------------------------------------------------------------------
-// On a cold start the DB connection may not be established yet.
-// Rather than stalling every request for up to 10 s with a polling loop
-// (the previous pattern that caused slow page loads), we do a single fast
-// check and return 503 immediately if the DB is still not up.
-// In practice Vercel keeps the Lambda warm and the connection persists
-// across requests, so this path is only hit on the very first invocation.
-const DB_BYPASS = new Set(['/health', '/diagnose']);
+  _connectionPromise = mongoose
+    .connect(MONGO_URI, MONGO_OPTS)
+    .then(() => {
+      console.log(`✅ MongoDB connected — ${mongoose.connection.name}@${mongoose.connection.host}`);
+    })
+    .catch((err) => {
+      console.error('❌ MongoDB connection failed:', err.message);
+      _connectionPromise = null; // allow retry on next request
+      throw err;
+    });
 
-app.use('/api/', (req, res, next) => {
-  // Auth routes handle their own DB wait where needed
-  if (req.path.startsWith('/auth')) return next();
-  if (DB_BYPASS.has(req.path))      return next();
+  return _connectionPromise;
+};
 
-  if (mongoose.connection.readyState !== 1) {
+mongoose.connection.on('error',        (err) => console.error('❌ MongoDB error:', err.message));
+mongoose.connection.on('disconnected', ()    => { console.warn('⚠️  MongoDB disconnected'); _connectionPromise = null; });
+mongoose.connection.on('reconnected',  ()    => console.log('✅ MongoDB reconnected'));
+
+// DB-ready middleware — awaits connection on every request.
+// On warm Lambdas the promise is already resolved so this is instant.
+// On cold starts it waits up to 15 s for Atlas to respond.
+app.use('/api/', async (req, res, next) => {
+  // Health and diagnose endpoints must work even if DB is down
+  if (req.path === '/health' || req.path === '/diagnose') return next();
+
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error(`DB unavailable for ${req.method} /api${req.path}:`, err.message);
     return res.status(503).json({
-      message: 'Service temporarily unavailable — database is connecting. Please retry in a moment.',
+      message: 'Database temporarily unavailable. Please try again in a moment.',
     });
   }
-  next();
 });
+
+// Kick off the connection immediately on module load so it is likely
+// ready by the time the first request arrives.
+connectDB().catch(() => {});
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -156,7 +145,6 @@ app.use('/api/admin/settings',   adminSettingsRoutes);
 
 console.log('✅ Routes mounted');
 
-// Initialise email service (non-blocking)
 initializeEmailService().catch(err =>
   console.error('⚠️  Email service init error (non-critical):', err.message)
 );
@@ -164,65 +152,50 @@ initializeEmailService().catch(err =>
 // ---------------------------------------------------------------------------
 // Utility endpoints
 // ---------------------------------------------------------------------------
-app.get('/api/health', (req, res) => {
-  const state = mongoose.connection.readyState;
+app.get('/api/health', async (req, res) => {
+  const state  = mongoose.connection.readyState;
   const labels = { 0: 'disconnected', 1: 'connected', 2: 'connecting', 3: 'disconnecting' };
   res.status(state === 1 ? 200 : 503).json({
-    status: 'running',
-    database: { connected: state === 1, state: labels[state] },
+    status:      'running',
+    database:    { connected: state === 1, state: labels[state] },
     environment: process.env.NODE_ENV || 'development',
-    timestamp: new Date().toISOString(),
+    timestamp:   new Date().toISOString(),
   });
 });
 
 app.get('/api/diagnose', (req, res) => {
-  const state = mongoose.connection.readyState;
+  const state  = mongoose.connection.readyState;
   const labels = { 0: 'disconnected', 1: 'connected', 2: 'connecting', 3: 'disconnecting' };
   res.json({
     database: {
-      state: labels[state],
-      connected: state === 1,
-      host: mongoose.connection.host || null,
-      name: mongoose.connection.name || null,
-      connectionAttempts,
-      lastConnectionError,
-      uriConfigured: !!process.env.MONGODB_URI,
+      state:              labels[state],
+      connected:          state === 1,
+      host:               mongoose.connection.host || null,
+      name:               mongoose.connection.name || null,
+      uriConfigured:      !!process.env.MONGODB_URI,
     },
     server: {
-      environment: process.env.NODE_ENV || 'development',
-      nodeVersion: process.version,
-      uptime: process.uptime(),
+      environment:  process.env.NODE_ENV || 'development',
+      nodeVersion:  process.version,
+      uptime:       process.uptime(),
     },
     config: {
-      JWT_SECRET_SET:              !!process.env.JWT_SECRET,
-      CLOUDINARY_CLOUD_NAME_SET:   !!process.env.CLOUDINARY_CLOUD_NAME,
-      GMAIL_USER_SET:              !!process.env.GMAIL_USER,
-      GMAIL_USER_SECONDARY_SET:    !!process.env.GMAIL_USER_SECONDARY,
+      CLOUDINARY_SET: !!process.env.CLOUDINARY_CLOUD_NAME,
+      GMAIL_SET:      !!process.env.GMAIL_USER,
+      JWT_SET:        !!process.env.JWT_SECRET,
     },
     timestamp: new Date().toISOString(),
   });
 });
 
 app.get('/api', (req, res) => {
-  res.json({
-    message: 'SmartHub Backend API',
-    version: '1.0.0',
-    endpoints: ['/api/health', '/api/diagnose', '/api/profile', '/api/projects', '/api/services', '/api/contact', '/api/auth'],
-  });
-});
-
-// Redirect bare paths (without /api prefix) with a helpful message
-app.get('/:slug(profile|projects|services|contact|auth|health|diagnose)', (req, res) => {
-  res.status(301).json({
-    message: `Use /api prefix for API endpoints`,
-    correctUrl: `https://${req.get('host')}/api/${req.params.slug}`,
-  });
+  res.json({ message: 'SmartHub Backend API', version: '1.0.0' });
 });
 
 // ---------------------------------------------------------------------------
 // Error handlers
 // ---------------------------------------------------------------------------
-app.use((err, req, res, next) => {
+app.use((err, req, res, _next) => {
   console.error('Unhandled error:', err.message);
   res.status(err.status || 500).json({
     message: err.message || 'Internal server error',

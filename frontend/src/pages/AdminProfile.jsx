@@ -1,317 +1,245 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { FiCheckCircle, FiAlertCircle } from 'react-icons/fi';
-import axios from 'axios';
+import { FiCheckCircle, FiAlertCircle, FiUploadCloud } from 'react-icons/fi';
 import AdminDashboard from '../components/AdminDashboard';
+import { profileAPI } from '../services/api';
+import { uploadFileToCloudinary } from '../utils/cloudinaryUpload';
 
-// Image compression utility
-const compressImage = (file, maxWidth = 1200, maxHeight = 1200, quality = 0.8) => {
-  return new Promise((resolve, reject) => {
+// ---------------------------------------------------------------------------
+// Compress an image in-browser (lossy WebP, quality 0.85, max 1200px)
+// ---------------------------------------------------------------------------
+const compressImage = (file, maxPx = 1200, quality = 0.85) =>
+  new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
-    reader.onload = (event) => {
+    reader.onload = (e) => {
       const img = new Image();
-      img.src = event.target.result;
+      img.src = e.target.result;
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-
-        // Calculate new dimensions
-        if (width > height) {
-          if (width > maxWidth) {
-            height = Math.round((height * maxWidth) / width);
-            width = maxWidth;
-          }
-        } else {
-          if (height > maxHeight) {
-            width = Math.round((width * maxHeight) / height);
-            height = maxHeight;
-          }
+        let { width, height } = img;
+        if (width > maxPx || height > maxPx) {
+          const r = Math.min(maxPx / width, maxPx / height);
+          width  = Math.round(width  * r);
+          height = Math.round(height * r);
         }
-
-        canvas.width = width;
+        const canvas = document.createElement('canvas');
+        canvas.width  = width;
         canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-
+        canvas.getContext('2d').drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (blob) => {
-            // Create a new File object with the compressed blob
-            const compressedFile = new File([blob], file.name, {
-              type: 'image/jpeg',
-              lastModified: Date.now(),
-            });
-            console.log(`📸 Image compressed: ${(file.size / 1024).toFixed(2)}KB → ${(compressedFile.size / 1024).toFixed(2)}KB`);
-            resolve(compressedFile);
+            if (!blob) return reject(new Error('toBlob failed'));
+            resolve(new File([blob], file.name.replace(/\.[^/.]+$/, '.webp'), {
+              type: 'image/webp', lastModified: Date.now(),
+            }));
           },
-          'image/jpeg',
-          quality
+          'image/webp', quality
         );
       };
-      img.onerror = () => reject(new Error('Failed to load image'));
+      img.onerror = () => reject(new Error('Image load failed'));
     };
-    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.onerror = () => reject(new Error('File read failed'));
   });
+
+const resolveAvatarUrl = (url) => {
+  if (!url) return null;
+  if (url.startsWith('http') || url.startsWith('data:')) return url;
+  if (url.startsWith('/uploads/')) {
+    const base = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
+    return `${base}${url}`;
+  }
+  return null;
 };
 
-const AdminProfile = () => {
-  const [profile, setProfile] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [message, setMessage] = useState('');
-  const [avatar, setAvatar] = useState(null);
-  const [teamMembers, setTeamMembers] = useState([]);
-  const [teamAvatarFiles, setTeamAvatarFiles] = useState({});
-  const [teamAvatarPreviews, setTeamAvatarPreviews] = useState({});
-  const [newTeamMember, setNewTeamMember] = useState({
-    name: '',
-    role: '',
-    avatar: '',
-    bio: ''
-  });
-  const [formData, setFormData] = useState({
-    name: '',
-    title: '',
-    bio: '',
-    email: '',
-    phone: '',
-    location: '',
-    website: '',
-    mission: '',
-    workAvailability: 'Available',
-    availableTime: '',
-    socialLinks: {
-      twitter: '',
-      github: '',
-      linkedin: '',
-      instagram: '',
-      facebook: '',
-      tiktok: ''
-    },
-    stats: {
-      projectsCompleted: 0,
-      yearsExperience: 0,
-      clientsSatisfied: 0
-    }
-  });
+const DEFAULT_FORM = {
+  name: '', title: '', bio: '', email: '', phone: '',
+  location: '', website: '', mission: '',
+  workAvailability: 'Available', availableTime: '',
+  socialLinks: { twitter: '', github: '', linkedin: '', instagram: '', facebook: '', tiktok: '' },
+  stats: { projectsCompleted: 0, yearsExperience: 0, clientsSatisfied: 0 },
+};
 
-  useEffect(() => {
-    fetchProfile();
-  }, []);
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+const AdminProfile = () => {
+  const [profile,              setProfile]              = useState(null);
+  const [loading,              setLoading]              = useState(true);
+  const [submitting,           setSubmitting]           = useState(false);
+  const [message,              setMessage]              = useState(null);
+  const [formData,             setFormData]             = useState(DEFAULT_FORM);
+
+  // Avatar
+  const [avatarFile,    setAvatarFile]    = useState(null);  // File to upload
+  const [avatarPreview, setAvatarPreview] = useState(null);  // Object URL
+
+  // Team
+  const [teamMembers,         setTeamMembers]         = useState([]);
+  const [teamAvatarFiles,     setTeamAvatarFiles]     = useState({});  // {idx: File}
+  const [teamAvatarPreviews,  setTeamAvatarPreviews]  = useState({});  // {idx: objectURL}
+  const [newMember, setNewMember] = useState({ name: '', role: '', bio: '', avatar: '' });
+  const [tempAvatarFile,     setTempAvatarFile]     = useState(null);
+  const [tempAvatarPreview,  setTempAvatarPreview]  = useState(null);
+
+  useEffect(() => { fetchProfile(); }, []); // eslint-disable-line
 
   const fetchProfile = async () => {
     try {
-      const response = await axios.get(`${process.env.REACT_APP_API_URL}/profile`);
-      setProfile(response.data);
-      
-      console.log('📥 Profile loaded from API:', response.data);
-      console.log('📥 Social links from API:', response.data.socialLinks);
-      
-      // Ensure all social links are initialized
-      const socialLinks = {
-        twitter: '',
-        github: '',
-        linkedin: '',
-        instagram: '',
-        facebook: ''
-      };
-      if (response.data.socialLinks) {
-        Object.assign(socialLinks, response.data.socialLinks);
-      }
-      
-      console.log('✅ Social links after merge:', socialLinks);
-      
-      // Ensure all stats are initialized
-      const stats = {
-        projectsCompleted: 0,
-        yearsExperience: 0,
-        clientsSatisfied: 0
-      };
-      if (response.data.stats) {
-        Object.assign(stats, response.data.stats);
-      }
-      
-      const newFormData = {
-        name: response.data.name || '',
-        title: response.data.title || '',
-        bio: response.data.bio || '',
-        email: response.data.email || '',
-        phone: response.data.phone || '',
-        location: response.data.location || '',
-        website: response.data.website || '',
-        mission: response.data.mission || '',
-        workAvailability: response.data.workAvailability || 'Available',
-        availableTime: response.data.availableTime || '',
-        socialLinks: socialLinks,
-        stats: stats
-      };
-      
-      console.log('✅ Final formData to set:', newFormData);
-      setFormData(newFormData);
-      setTeamMembers(response.data.team || []);
+      const res = await profileAPI.get();
+      const p   = res.data;
+      setProfile(p);
+      setFormData({
+        name:             p.name             || '',
+        title:            p.title            || '',
+        bio:              p.bio              || '',
+        email:            p.email            || '',
+        phone:            p.phone            || '',
+        location:         p.location         || '',
+        website:          p.website          || '',
+        mission:          p.mission          || '',
+        workAvailability: p.workAvailability || 'Available',
+        availableTime:    p.availableTime    || '',
+        socialLinks: { twitter:'', github:'', linkedin:'', instagram:'', facebook:'', tiktok:'', ...(p.socialLinks || {}) },
+        stats:       { projectsCompleted:0, yearsExperience:0, clientsSatisfied:0, ...(p.stats || {}) },
+      });
+      setTeamMembers(p.team || []);
+    } catch (err) {
+      console.error('Error fetching profile:', err);
+      showMsg('error', 'Failed to load profile');
+    } finally {
       setLoading(false);
-    } catch (error) {
-      console.error('Error fetching profile:', error);
-      setLoading(false);
-      setMessage({ type: 'error', text: 'Failed to load profile' });
     }
   };
 
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: value
-    }));
+  const showMsg = (type, text) => {
+    setMessage({ type, text });
+    setTimeout(() => setMessage(null), 5000);
   };
 
-  const handleSocialChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      socialLinks: {
-        ...prev.socialLinks,
-        [name]: value
-      }
-    }));
-  };
-
-  const handleStatsChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      stats: {
-        ...prev.stats,
-        [name]: parseInt(value) || 0
-      }
-    }));
-  };
-
-  const handleTeamMemberChange = (e) => {
-    const { name, value } = e.target;
-    setNewTeamMember(prev => ({
-      ...prev,
-      [name]: value
-    }));
-  };
-
-  const addTeamMember = () => {
-    if (newTeamMember.name && newTeamMember.role) {
-      const newIndex = teamMembers.length;
-      setTeamMembers([...teamMembers, newTeamMember]);
-      
-      // Move file from 'temp' key to actual index if one was selected
-      if (teamAvatarFiles['temp']) {
-        setTeamAvatarFiles(prev => {
-          const newFiles = { ...prev };
-          newFiles[newIndex] = newFiles['temp'];
-          delete newFiles['temp'];
-          return newFiles;
-        });
-        setTeamAvatarPreviews(prev => {
-          const newPreviews = { ...prev };
-          newPreviews[newIndex] = newPreviews['temp'];
-          delete newPreviews['temp'];
-          return newPreviews;
-        });
-      } else {
-        // Clear temp keys if no file was selected
-        setTeamAvatarFiles(prev => {
-          const newFiles = { ...prev };
-          delete newFiles['temp'];
-          return newFiles;
-        });
-        setTeamAvatarPreviews(prev => {
-          const newPreviews = { ...prev };
-          delete newPreviews['temp'];
-          return newPreviews;
-        });
-      }
-      
-      setNewTeamMember({ name: '', role: '', avatar: '', bio: '' });
-    }
-  };
-
-  const removeTeamMember = (index) => {
-    setTeamMembers(teamMembers.filter((_, i) => i !== index));
-  };
+  const handleChange     = (e) => setFormData(prev => ({ ...prev, [e.target.name]: e.target.value }));
+  const handleSocial     = (e) => setFormData(prev => ({ ...prev, socialLinks: { ...prev.socialLinks, [e.target.name]: e.target.value } }));
+  const handleStats      = (e) => setFormData(prev => ({ ...prev, stats: { ...prev.stats, [e.target.name]: parseInt(e.target.value) || 0 } }));
+  const handleNewMember  = (e) => setNewMember(prev => ({ ...prev, [e.target.name]: e.target.value }));
 
   const handleAvatarChange = async (e) => {
     const file = e.target.files?.[0];
-    if (file) {
-      try {
-        const compressedFile = await compressImage(file, 400, 400, 0.85);
-        setAvatar(compressedFile);
-      } catch (error) {
-        console.error('Error compressing avatar:', error);
-        setAvatar(file); // Fall back to original if compression fails
-      }
+    if (!file) return;
+    try {
+      const compressed = await compressImage(file, 400, 0.85);
+      setAvatarFile(compressed);
+      setAvatarPreview(URL.createObjectURL(compressed));
+    } catch {
+      setAvatarFile(file);
+      setAvatarPreview(URL.createObjectURL(file));
     }
   };
 
-  const getAvatarUrl = (avatar) => {
-    if (!avatar) return null;
-    if (avatar.startsWith('/uploads/')) {
-      const baseUrl = (process.env.REACT_APP_API_URL || 'http://localhost:5000/api').replace('/api', '');
-      // Add cache busting query parameter
-      return `${baseUrl}${avatar}?t=${Date.now()}`;
+  const handleTempAvatarChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImage(file, 300, 0.85);
+      setTempAvatarFile(compressed);
+      setTempAvatarPreview(URL.createObjectURL(compressed));
+    } catch {
+      setTempAvatarFile(file);
+      setTempAvatarPreview(URL.createObjectURL(file));
     }
-    return avatar;
   };
 
+  const handleTeamAvatarChange = async (idx, e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImage(file, 300, 0.85);
+      setTeamAvatarFiles(prev => ({ ...prev, [idx]: compressed }));
+      setTeamAvatarPreviews(prev => ({ ...prev, [idx]: URL.createObjectURL(compressed) }));
+    } catch {
+      setTeamAvatarFiles(prev => ({ ...prev, [idx]: file }));
+      setTeamAvatarPreviews(prev => ({ ...prev, [idx]: URL.createObjectURL(file) }));
+    }
+  };
+
+  const addTeamMember = () => {
+    if (!newMember.name || !newMember.role) return;
+    const idx = teamMembers.length;
+    const member = { ...newMember };
+    if (tempAvatarFile) {
+      setTeamAvatarFiles(prev => ({ ...prev, [idx]: tempAvatarFile }));
+      setTeamAvatarPreviews(prev => ({ ...prev, [idx]: tempAvatarPreview }));
+      member.avatar = '';
+    }
+    setTeamMembers(prev => [...prev, member]);
+    setNewMember({ name: '', role: '', bio: '', avatar: '' });
+    setTempAvatarFile(null);
+    setTempAvatarPreview(null);
+  };
+
+  const removeTeamMember = (idx) => {
+    setTeamMembers(prev => prev.filter((_, i) => i !== idx));
+    setTeamAvatarFiles(prev => { const n = { ...prev }; delete n[idx]; return n; });
+    setTeamAvatarPreviews(prev => { const n = { ...prev }; delete n[idx]; return n; });
+  };
+
+  // ── Submit ────────────────────────────────────────────────────────────────
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const token = localStorage.getItem('adminToken');
+    if (submitting) return;
+    setSubmitting(true);
 
     try {
-      const formDataObj = new FormData();
-
-      // Append text fields
-      Object.keys(formData).forEach(key => {
-        if (key === 'socialLinks' || key === 'stats') {
-          formDataObj.append(key, JSON.stringify(formData[key]));
-        } else {
-          formDataObj.append(key, formData[key]);
-        }
-      });
-
-      // Append team
-      const teamWithAvatarIndices = teamMembers.map((member, idx) => ({
-        ...member,
-        _fileIndex: teamAvatarFiles[idx] ? idx : null
-      }));
-      formDataObj.append('team', JSON.stringify(teamWithAvatarIndices));
-
-      // Append all team avatar files
-      Object.entries(teamAvatarFiles).forEach(([index, file]) => {
-        if (file && index !== 'temp') {
-          formDataObj.append(`teamAvatar_${index}`, file);
-        }
-      });
-
-      // Append avatar if provided
-      if (avatar) {
-        formDataObj.append('avatar', avatar);
+      // ── Upload avatar directly to Cloudinary if a new file was chosen ──
+      let avatarUrl      = undefined;
+      let avatarPublicId = undefined;
+      if (avatarFile) {
+        const sigRes  = await profileAPI.getSignature('smarthub/avatars');
+        const result  = await uploadFileToCloudinary(avatarFile, sigRes.data);
+        avatarUrl      = result.url;
+        avatarPublicId = result.publicId;
+        console.log('✅ Avatar uploaded:', avatarUrl);
       }
 
-      await axios.put(
-        `${process.env.REACT_APP_API_URL}/profile`,
-        formDataObj,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'multipart/form-data'
+      // ── Upload team avatars directly to Cloudinary ──
+      const teamSigRes = await profileAPI.getSignature('smarthub/team').catch(() => null);
+      const updatedTeam = await Promise.all(
+        teamMembers.map(async (member, idx) => {
+          const file = teamAvatarFiles[idx];
+          if (file && teamSigRes) {
+            const result = await uploadFileToCloudinary(file, teamSigRes.data);
+            return { ...member, avatarUrl: result.url, avatarPublicId: result.publicId };
           }
-        }
+          return member;
+        })
       );
 
-      setMessage({ type: 'success', text: 'Profile updated successfully!' });
-      setAvatar(null);
+      // ── Build JSON payload — no files, just URLs ──
+      const payload = {
+        ...formData,
+        socialLinks: JSON.stringify(formData.socialLinks),
+        stats:       JSON.stringify(formData.stats),
+        team:        JSON.stringify(updatedTeam),
+        ...(avatarUrl      && { avatarUrl }),
+        ...(avatarPublicId && { avatarPublicId }),
+      };
+
+      // Send as multipart so the backend can still handle any server-side
+      // file uploads if needed, but all our images are already on Cloudinary
+      const fd = new FormData();
+      Object.entries(payload).forEach(([k, v]) => fd.append(k, v));
+
+      await profileAPI.update(fd);
+
+      showMsg('success', 'Profile updated successfully!');
+      setAvatarFile(null);
+      setAvatarPreview(null);
+      setTeamAvatarFiles({});
+      setTeamAvatarPreviews({});
       fetchProfile();
-      setTimeout(() => setMessage(''), 3000);
-    } catch (error) {
-      console.error('Error:', error);
-      setMessage({ type: 'error', text: error.response?.data?.message || 'Failed to update profile' });
+    } catch (err) {
+      console.error('Profile update error:', err);
+      showMsg('error', err.response?.data?.message || err.message || 'Failed to update profile');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -325,412 +253,225 @@ const AdminProfile = () => {
     );
   }
 
+  const currentAvatar = avatarPreview || resolveAvatarUrl(profile?.avatar);
+
   return (
     <AdminDashboard>
       <div className="space-y-6">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-        >
+        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
           <h1 className="text-3xl font-bold text-[#22223B]">Profile Settings</h1>
-          <p className="text-gray-600">Manage your profile information</p>
+          <p className="text-gray-600 flex items-center gap-1 mt-1 text-sm">
+            <FiUploadCloud size={14} /> Images upload directly to Cloudinary — no size limit
+          </p>
         </motion.div>
 
         {message && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            className={`p-4 rounded-lg flex items-gap-3 ${
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+            className={`p-4 rounded-lg flex items-center gap-3 ${
               message.type === 'success'
                 ? 'bg-green-100/50 text-green-700 border border-green-300'
                 : 'bg-red-100/50 text-red-700 border border-red-300'
             }`}
           >
-            {message.type === 'success' ? (
-              <FiCheckCircle className="flex-shrink-0" />
-            ) : (
-              <FiAlertCircle className="flex-shrink-0" />
-            )}
+            {message.type === 'success' ? <FiCheckCircle className="flex-shrink-0" /> : <FiAlertCircle className="flex-shrink-0" />}
             <span>{message.text}</span>
           </motion.div>
         )}
 
         <motion.form
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
+          initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
           onSubmit={handleSubmit}
           className="bg-white rounded-lg shadow-lg p-8 space-y-8"
         >
-          {/* Avatar Section */}
+          {/* ── Avatar ── */}
           <div className="border-b pb-8">
             <h2 className="text-xl font-bold text-[#22223B] mb-4">Profile Picture</h2>
             <div className="flex items-center gap-6">
-              {profile?.avatar && !avatar && (
-                <img
-                  src={getAvatarUrl(profile.avatar)}
-                  alt="Profile"
+              {currentAvatar && (
+                <img src={currentAvatar} alt="Profile"
                   className="w-24 h-24 rounded-full object-cover border-4 border-[#0057FF]"
-                  onError={(e) => {
-                    e.target.src = '/images/portfolio4.png';
-                  }}
-                />
+                  onError={(e) => { e.target.src = '/images/placeholder.jpg'; }} />
               )}
-              {avatar && (
-                <img
-                  src={URL.createObjectURL(avatar)}
-                  alt="New Profile"
-                  className="w-24 h-24 rounded-full object-cover border-4 border-[#0057FF]"
-                />
+              {!currentAvatar && (
+                <div className="w-24 h-24 rounded-full bg-gray-200 flex items-center justify-center text-2xl text-gray-500 border-4 border-gray-300">
+                  {formData.name?.charAt(0) || '?'}
+                </div>
               )}
               <div>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleAvatarChange}
-                  className="hidden"
-                  id="avatar"
-                />
-                <label
-                  htmlFor="avatar"
-                  className="px-6 py-2 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all cursor-pointer inline-block"
-                >
+                <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" id="avatar" />
+                <label htmlFor="avatar"
+                  className="px-6 py-2 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all cursor-pointer inline-block">
                   Change Avatar
                 </label>
-                <p className="text-sm text-gray-500 mt-2">PNG, JPG, GIF up to 10MB</p>
+                <p className="text-xs text-gray-500 mt-2">Any size — uploaded directly to Cloudinary</p>
               </div>
             </div>
           </div>
 
-          {/* Basic Information */}
+          {/* ── Basic info ── */}
           <div className="border-b pb-8">
             <h2 className="text-xl font-bold text-[#22223B] mb-4">Basic Information</h2>
             <div className="grid md:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Name</label>
-                <input
-                  type="text"
-                  name="name"
-                  value={formData.name}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Title/Role</label>
-                <input
-                  type="text"
-                  name="title"
-                  value={formData.title}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                  placeholder="Full Stack Developer & Designer"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Email</label>
-                <input
-                  type="email"
-                  name="email"
-                  value={formData.email}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Phone</label>
-                <input
-                  type="tel"
-                  name="phone"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Location</label>
-                <input
-                  type="text"
-                  name="location"
-                  value={formData.location}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Website</label>
-                <input
-                  type="url"
-                  name="website"
-                  value={formData.website}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-              </div>
+              {[
+                { label: 'Name',     name: 'name',     type: 'text',  required: true },
+                { label: 'Title',    name: 'title',    type: 'text',  placeholder: 'Full Stack Developer' },
+                { label: 'Email',    name: 'email',    type: 'email', required: true },
+                { label: 'Phone',    name: 'phone',    type: 'tel' },
+                { label: 'Location', name: 'location', type: 'text' },
+                { label: 'Website',  name: 'website',  type: 'url' },
+              ].map(({ label, name, type, required, placeholder }) => (
+                <div key={name}>
+                  <label className="block text-sm font-semibold text-[#22223B] mb-2">{label}</label>
+                  <input type={type} name={name} value={formData[name]} onChange={handleChange}
+                    placeholder={placeholder} required={required}
+                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
+                </div>
+              ))}
             </div>
-            <div>
-              <label className="block text-sm font-semibold text-[#22223B] mb-2 mt-4">Bio</label>
-              <textarea
-                name="bio"
-                value={formData.bio}
-                onChange={handleChange}
-                className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                rows="4"
-              />
+            <div className="mt-4">
+              <label className="block text-sm font-semibold text-[#22223B] mb-2">Bio</label>
+              <textarea name="bio" value={formData.bio} onChange={handleChange} rows="4"
+                className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
             </div>
           </div>
 
-          {/* Mission & Stats */}
+          {/* ── Mission & Stats ── */}
           <div className="border-b pb-8">
             <h2 className="text-xl font-bold text-[#22223B] mb-4">Mission & Stats</h2>
-            <div>
-              <label className="block text-sm font-semibold text-[#22223B] mb-2">Mission</label>
-              <textarea
-                name="mission"
-                value={formData.mission}
-                onChange={handleChange}
-                className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                rows="3"
-              />
-            </div>
-            <div className="grid md:grid-cols-3 gap-6 mt-6">
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Projects Completed</label>
-                <input
-                  type="number"
-                  name="projectsCompleted"
-                  value={formData.stats.projectsCompleted}
-                  onChange={handleStatsChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                  min="0"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Years Experience</label>
-                <input
-                  type="number"
-                  name="yearsExperience"
-                  value={formData.stats.yearsExperience}
-                  onChange={handleStatsChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                  min="0"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Clients Satisfied</label>
-                <input
-                  type="number"
-                  name="clientsSatisfied"
-                  value={formData.stats.clientsSatisfied}
-                  onChange={handleStatsChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                  min="0"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Availability & Work Time */}
-          <div className="border-b pb-8">
-            <h2 className="text-xl font-bold text-[#22223B] mb-4">Work Availability</h2>
-            <div className="grid md:grid-cols-2 gap-6">
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Availability Status</label>
-                <select
-                  name="workAvailability"
-                  value={formData.workAvailability}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                >
-                  <option value="Available">Available</option>
-                  <option value="Not Available">Not Available</option>
-                  <option value="On Leave">On Leave</option>
-                  <option value="Limited Time">Limited Time</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-semibold text-[#22223B] mb-2">Available Time</label>
-                <input
-                  type="text"
-                  name="availableTime"
-                  value={formData.availableTime}
-                  onChange={handleChange}
-                  placeholder="e.g., Mon-Fri, 9 AM - 6 PM"
-                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Social Links */}
-          <div className="border-b pb-8">
-            <h2 className="text-xl font-bold text-[#22223B] mb-4">Social Links</h2>
-            <div className="grid md:grid-cols-2 gap-6">
-              {['twitter', 'github', 'linkedin', 'instagram', 'facebook', 'tiktok'].map((social) => (
-                <div key={social}>
-                  <label className="block text-sm font-semibold text-[#22223B] mb-2 capitalize">{social}</label>
-                  <input
-                    type="url"
-                    name={social}
-                    value={formData.socialLinks[social] || ''}
-                    onChange={handleSocialChange}
-                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                    placeholder={`https://${social}.com/yourprofile`}
-                  />
+            <textarea name="mission" value={formData.mission} onChange={handleChange} rows="3"
+              placeholder="Your mission statement"
+              className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF] mb-6" />
+            <div className="grid md:grid-cols-3 gap-6">
+              {[
+                { label: 'Projects Completed', name: 'projectsCompleted' },
+                { label: 'Years Experience',   name: 'yearsExperience' },
+                { label: 'Clients Satisfied',  name: 'clientsSatisfied' },
+              ].map(({ label, name }) => (
+                <div key={name}>
+                  <label className="block text-sm font-semibold text-[#22223B] mb-2">{label}</label>
+                  <input type="number" name={name} value={formData.stats[name]} onChange={handleStats} min="0"
+                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Team Management */}
+          {/* ── Availability ── */}
+          <div className="border-b pb-8">
+            <h2 className="text-xl font-bold text-[#22223B] mb-4">Work Availability</h2>
+            <div className="grid md:grid-cols-2 gap-6">
+              <div>
+                <label className="block text-sm font-semibold text-[#22223B] mb-2">Status</label>
+                <select name="workAvailability" value={formData.workAvailability} onChange={handleChange}
+                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]">
+                  {['Available', 'Not Available', 'On Leave', 'Limited Time'].map(o => (
+                    <option key={o} value={o}>{o}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-[#22223B] mb-2">Available Time</label>
+                <input type="text" name="availableTime" value={formData.availableTime} onChange={handleChange}
+                  placeholder="e.g., Mon–Fri 9AM–6PM"
+                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
+              </div>
+            </div>
+          </div>
+
+          {/* ── Social Links ── */}
+          <div className="border-b pb-8">
+            <h2 className="text-xl font-bold text-[#22223B] mb-4">Social Links</h2>
+            <div className="grid md:grid-cols-2 gap-6">
+              {['twitter', 'github', 'linkedin', 'instagram', 'facebook', 'tiktok'].map(s => (
+                <div key={s}>
+                  <label className="block text-sm font-semibold text-[#22223B] mb-2 capitalize">{s}</label>
+                  <input type="url" name={s} value={formData.socialLinks[s] || ''} onChange={handleSocial}
+                    placeholder={`https://${s}.com/yourprofile`}
+                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* ── Team ── */}
           <div>
             <h2 className="text-xl font-bold text-[#22223B] mb-4">Team Members</h2>
-            
-            {/* Add Team Member Form */}
+
+            {/* Add member form */}
             <div className="bg-gray-50 p-6 rounded-lg mb-6">
               <h3 className="font-semibold text-[#22223B] mb-4">Add Team Member</h3>
               <div className="grid md:grid-cols-2 gap-4 mb-4">
-                <input
-                  type="text"
-                  name="name"
-                  value={newTeamMember.name}
-                  onChange={handleTeamMemberChange}
+                <input type="text" name="name" value={newMember.name} onChange={handleNewMember}
                   placeholder="Name"
-                  className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
-                <input
-                  type="text"
-                  name="role"
-                  value={newTeamMember.role}
-                  onChange={handleTeamMemberChange}
+                  className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
+                <input type="text" name="role" value={newMember.role} onChange={handleNewMember}
                   placeholder="Role/Position"
-                  className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                />
+                  className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
                 <div className="md:col-span-2">
-                  <label className="block text-sm font-medium mb-2 text-gray-700">
-                    Avatar Image (or use URL below)
-                  </label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={async (e) => {
-                      if (e.target.files?.[0]) {
-                        try {
-                          const compressedFile = await compressImage(e.target.files[0], 300, 300, 0.85);
-                          // Store file with temp index (will be reassigned when member is added)
-                          setTeamAvatarFiles(prev => ({
-                            ...prev,
-                            'temp': compressedFile
-                          }));
-                          // Create preview URL
-                          const previewUrl = URL.createObjectURL(compressedFile);
-                          setTeamAvatarPreviews(prev => ({
-                            ...prev,
-                            'temp': previewUrl
-                          }));
-                        } catch (error) {
-                          console.error('Error compressing team avatar:', error);
-                          // Fall back to original if compression fails
-                          const file = e.target.files[0];
-                          setTeamAvatarFiles(prev => ({
-                            ...prev,
-                            'temp': file
-                          }));
-                          const previewUrl = URL.createObjectURL(file);
-                          setTeamAvatarPreviews(prev => ({
-                            ...prev,
-                            'temp': previewUrl
-                          }));
-                        }
-                      }
-                    }}
-                    className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">Or enter Avatar URL below if not uploading image</p>
+                  <label className="block text-sm font-medium mb-1 text-gray-700">Avatar image</label>
+                  <input type="file" accept="image/*" onChange={handleTempAvatarChange}
+                    className="w-full px-4 py-2 border rounded-lg" />
+                  {tempAvatarPreview && (
+                    <img src={tempAvatarPreview} alt="Preview"
+                      className="mt-2 w-14 h-14 rounded-full object-cover" />
+                  )}
                 </div>
-                {teamAvatarPreviews['temp'] && (
-                  <div className="md:col-span-2">
-                    <img src={teamAvatarPreviews['temp']} alt="Preview" className="w-16 h-16 rounded-full object-cover" />
-                  </div>
-                )}
-                <input
-                  type="url"
-                  name="avatar"
-                  value={teamAvatarFiles['temp'] ? '' : newTeamMember.avatar}
-                  onChange={handleTeamMemberChange}
-                  placeholder="Avatar URL (alternative to image upload)"
-                  disabled={teamAvatarFiles['temp'] ? true : false}
-                  className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF] disabled:bg-gray-100"
-                />
-                <textarea
-                  name="bio"
-                  value={newTeamMember.bio}
-                  onChange={handleTeamMemberChange}
-                  placeholder="Bio"
-                  className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]"
-                  rows="2"
-                />
+                <textarea name="bio" value={newMember.bio} onChange={handleNewMember}
+                  placeholder="Short bio" rows="2"
+                  className="md:col-span-2 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
               </div>
-              <button
-                type="button"
-                onClick={addTeamMember}
-                className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-all"
-              >
+              <button type="button" onClick={addTeamMember}
+                className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-all">
                 Add Member
               </button>
             </div>
 
-            {/* Team Members List */}
+            {/* Current team */}
             {teamMembers.length > 0 && (
               <div className="space-y-4">
                 <h3 className="font-semibold text-[#22223B]">Current Team ({teamMembers.length})</h3>
-                {teamMembers.map((member, idx) => (
-                  <div key={idx} className="bg-gray-50 p-4 rounded-lg flex justify-between items-start gap-4">
-                    <div className="flex-1 flex gap-4">
-                      <div>
-                        {teamAvatarPreviews[idx] && (
-                          <img src={teamAvatarPreviews[idx]} alt={member.name} className="w-12 h-12 rounded-full object-cover" />
-                        )}
-                        {!teamAvatarPreviews[idx] && member.avatar && (
-                          <img 
-                            src={getAvatarUrl(member.avatar)} 
-                            alt={member.name} 
-                            className="w-12 h-12 rounded-full object-cover"
-                            onError={(e) => {
-                              e.target.src = '/images/portfolio4.png';
-                            }}
-                          />
-                        )}
-                        {!teamAvatarPreviews[idx] && !member.avatar && (
-                          <div className="w-12 h-12 rounded-full bg-gray-300 flex items-center justify-center text-gray-600">
-                            {member.name.charAt(0)}
+                {teamMembers.map((member, idx) => {
+                  const preview = teamAvatarPreviews[idx] || resolveAvatarUrl(member.avatar);
+                  return (
+                    <div key={idx} className="bg-gray-50 p-4 rounded-lg flex justify-between items-start gap-4">
+                      <div className="flex gap-4 flex-1">
+                        {preview ? (
+                          <img src={preview} alt={member.name}
+                            className="w-12 h-12 rounded-full object-cover flex-shrink-0"
+                            onError={(e) => { e.target.style.display='none'; }} />
+                        ) : (
+                          <div className="w-12 h-12 rounded-full bg-gray-300 flex items-center justify-center text-gray-600 flex-shrink-0">
+                            {member.name?.charAt(0)}
                           </div>
                         )}
+                        <div className="flex-1 min-w-0">
+                          <h4 className="font-semibold text-[#22223B]">{member.name}</h4>
+                          <p className="text-sm text-gray-600">{member.role}</p>
+                          <p className="text-sm text-gray-500 mt-1">{member.bio}</p>
+                          <div className="mt-2">
+                            <label className="text-xs text-gray-500">Change avatar:</label>
+                            <input type="file" accept="image/*"
+                              onChange={(e) => handleTeamAvatarChange(idx, e)}
+                              className="mt-1 text-xs w-full" />
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex-1">
-                        <h4 className="font-semibold text-[#22223B]">{member.name}</h4>
-                        <p className="text-sm text-gray-600">{member.role}</p>
-                        <p className="text-sm text-gray-600 mt-1">{member.bio}</p>
-                      </div>
+                      <button type="button" onClick={() => removeTeamMember(idx)}
+                        className="px-3 py-1 bg-red-600 text-white rounded hover:bg-red-700 text-sm flex-shrink-0">
+                        Remove
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => removeTeamMember(idx)}
-                      className="px-3 py-1 bg-red-600 text-white rounded hover:bg-red-700 transition-all text-sm flex-shrink-0"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          <div className="flex gap-4 justify-end pt-6 border-t">
-            <button
-              type="submit"
-              className="px-8 py-3 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all font-semibold"
-            >
-              Save Changes
+          <div className="flex justify-end pt-6 border-t">
+            <button type="submit" disabled={submitting}
+              className="px-8 py-3 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all font-semibold disabled:opacity-60 flex items-center gap-2">
+              {submitting && <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />}
+              {submitting ? 'Saving…' : 'Save Changes'}
             </button>
           </div>
         </motion.form>

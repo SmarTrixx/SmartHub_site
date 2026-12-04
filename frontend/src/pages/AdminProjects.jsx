@@ -1,13 +1,15 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { FiPlus, FiEdit2, FiTrash2, FiCheckCircle, FiAlertCircle, FiImage } from 'react-icons/fi';
+import { FiPlus, FiEdit2, FiTrash2, FiCheckCircle, FiAlertCircle, FiImage, FiUploadCloud } from 'react-icons/fi';
 import AdminDashboard from '../components/AdminDashboard';
 import { projectsAPI } from '../services/api';
+import { uploadFilesToCloudinary } from '../utils/cloudinaryUpload';
 
 // ---------------------------------------------------------------------------
-// Image compression helper — converts any image to WebP before upload
+// Compress image in-browser before uploading (lossy WebP, 85%, max 1200px)
+// Lossless WebP can be LARGER than the original JPEG, so we use lossy here.
 // ---------------------------------------------------------------------------
-const compressImageToWebP = (file, quality = 0.85, lossless = true) =>
+const compressImage = (file, maxPx = 1200, quality = 0.85) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
@@ -15,10 +17,9 @@ const compressImageToWebP = (file, quality = 0.85, lossless = true) =>
       const img = new Image();
       img.src = e.target.result;
       img.onload = () => {
-        const MAX = 1600;
         let { width, height } = img;
-        if (width > MAX || height > MAX) {
-          const r = Math.min(MAX / width, MAX / height);
+        if (width > maxPx || height > maxPx) {
+          const r = Math.min(maxPx / width, maxPx / height);
           width  = Math.round(width  * r);
           height = Math.round(height * r);
         }
@@ -28,27 +29,25 @@ const compressImageToWebP = (file, quality = 0.85, lossless = true) =>
         canvas.getContext('2d').drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (blob) => {
-            const compressed = new File(
+            if (!blob) return reject(new Error('Canvas toBlob failed'));
+            const out = new File(
               [blob],
               file.name.replace(/\.[^/.]+$/, '.webp'),
               { type: 'image/webp', lastModified: Date.now() }
             );
-            const pct = ((1 - compressed.size / file.size) * 100).toFixed(1);
-            console.log(`🎨 Compressed ${file.name}: ${(file.size/1024).toFixed(1)}KB → ${(compressed.size/1024).toFixed(1)}KB (${pct}%)`);
-            resolve(compressed);
+            const saved = ((1 - out.size / file.size) * 100).toFixed(1);
+            console.log(`🎨 ${file.name}: ${(file.size/1024).toFixed(0)}KB → ${(out.size/1024).toFixed(0)}KB (${saved}% saved)`);
+            resolve(out);
           },
           'image/webp',
-          lossless ? undefined : quality
+          quality
         );
       };
-      img.onerror = () => reject(new Error('Failed to load image for compression'));
+      img.onerror = () => reject(new Error('Image load failed'));
     };
-    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.onerror = () => reject(new Error('File read failed'));
   });
 
-// ---------------------------------------------------------------------------
-// Resolve image URL for display (Cloudinary / legacy /uploads/ / data:)
-// ---------------------------------------------------------------------------
 const resolveImageUrl = (url, fallback = '/images/placeholder.jpg') => {
   if (!url) return fallback;
   if (url.startsWith('http') || url.startsWith('data:')) return url;
@@ -59,37 +58,32 @@ const resolveImageUrl = (url, fallback = '/images/placeholder.jpg') => {
   return fallback;
 };
 
-// ---------------------------------------------------------------------------
-// Empty form state
-// ---------------------------------------------------------------------------
 const EMPTY_FORM = {
   id: '', title: '', desc: '', fullDescription: '',
   challenge: '', solution: '', client: '',
-  year: new Date().getFullYear(), tags: '', tools: '', images: [],
+  year: new Date().getFullYear(), tags: '', tools: '', link: '',
 };
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 const AdminProjects = () => {
-  const [projects,         setProjects]         = useState([]);
-  const [loading,          setLoading]          = useState(true);
-  const [showForm,         setShowForm]         = useState(false);
-  const [editingProject,   setEditingProject]   = useState(null);
-  const [formLoading,      setFormLoading]      = useState(false); // loading full project for edit
-  const [message,          setMessage]          = useState(null);
-  const [formData,         setFormData]         = useState(EMPTY_FORM);
-  const [compressionSettings, setCompressionSettings] = useState({
-    enabled: true, lossless: true, quality: 0.85,
-  });
+  const [projects,       setProjects]       = useState([]);
+  const [loading,        setLoading]        = useState(true);
+  const [showForm,       setShowForm]       = useState(false);
+  const [editingProject, setEditingProject] = useState(null);
+  const [formLoading,    setFormLoading]    = useState(false);
+  const [submitting,     setSubmitting]     = useState(false);
+  const [message,        setMessage]        = useState(null);
+  const [formData,       setFormData]       = useState(EMPTY_FORM);
+  const [imageFiles,     setImageFiles]     = useState([]);   // File[] staged for upload
+  const [uploadProgress, setUploadProgress] = useState(null); // null | { current, total, pct }
 
   useEffect(() => {
     fetchProjects();
-    // fetchProjects is defined in component scope and stable — no need to list it
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── Fetch project list (uses list projection — no fullDescription etc.) ──
   const fetchProjects = async () => {
     try {
       const res = await projectsAPI.getAll({ limit: 100 });
@@ -104,16 +98,15 @@ const AdminProjects = () => {
 
   const showMsg = (type, text) => {
     setMessage({ type, text });
-    setTimeout(() => setMessage(null), 4000);
+    setTimeout(() => setMessage(null), 5000);
   };
 
-  // ── Handle edit — fetch full document first ──────────────────────────────
-  // The list endpoint uses projection so fullDescription / challenge / solution
-  // are not included. We must fetch the single project to get all fields.
+  // ── Edit: fetch full document first ─────────────────────────────────────
   const handleEdit = async (project) => {
     setFormLoading(true);
     setShowForm(true);
-    setEditingProject(project); // set early so form header shows "Edit Project"
+    setEditingProject(project);
+    setImageFiles([]);
 
     try {
       const res = await projectsAPI.getById(project.id);
@@ -129,11 +122,10 @@ const AdminProjects = () => {
         year:            p.year            || new Date().getFullYear(),
         tags:            Array.isArray(p.tags)  ? p.tags.join(', ')  : '',
         tools:           Array.isArray(p.tools) ? p.tools.join(', ') : '',
-        images:          [],   // new files only; existing images stay on Cloudinary
+        link:            p.link || '',
       });
     } catch (err) {
-      console.error('Error loading project for edit:', err);
-      showMsg('error', 'Failed to load project details. Please try again.');
+      showMsg('error', 'Failed to load project details.');
       setShowForm(false);
       setEditingProject(null);
     } finally {
@@ -141,64 +133,96 @@ const AdminProjects = () => {
     }
   };
 
-  // ── Form helpers ─────────────────────────────────────────────────────────
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({ ...prev, [name]: value }));
-  };
+  const handleChange = (e) =>
+    setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
 
+  // ── Image selection + compression ────────────────────────────────────────
   const handleImageChange = async (e) => {
     const files = Array.from(e.target.files);
-    if (!compressionSettings.enabled) {
-      setFormData((prev) => ({ ...prev, images: [...prev.images, ...files] }));
-      return;
-    }
     try {
-      const compressed = await Promise.all(
-        files.map((f) => compressImageToWebP(f, compressionSettings.quality, compressionSettings.lossless))
-      );
-      setFormData((prev) => ({ ...prev, images: [...prev.images, ...compressed] }));
+      const compressed = await Promise.all(files.map(f => compressImage(f)));
+      setImageFiles((prev) => [...prev, ...compressed]);
     } catch (err) {
       console.error('Compression error — using originals:', err);
-      setFormData((prev) => ({ ...prev, images: [...prev.images, ...files] }));
+      setImageFiles((prev) => [...prev, ...files]);
     }
+    // Reset input so the same file can be re-added
+    e.target.value = '';
   };
 
   const removeImage = (i) =>
-    setFormData((prev) => ({ ...prev, images: prev.images.filter((_, idx) => idx !== i) }));
+    setImageFiles((prev) => prev.filter((_, idx) => idx !== i));
 
   const resetForm = () => {
     setFormData(EMPTY_FORM);
     setEditingProject(null);
+    setImageFiles([]);
+    setUploadProgress(null);
     setFormLoading(false);
   };
 
   // ── Submit ────────────────────────────────────────────────────────────────
   const handleSubmit = async (e) => {
     e.preventDefault();
-
-    const fd = new FormData();
-    Object.keys(formData).forEach((key) => {
-      if (key !== 'images') fd.append(key, formData[key]);
-    });
-    formData.images.forEach((file) => {
-      if (file instanceof File) fd.append('images', file);
-    });
+    if (submitting) return;
+    setSubmitting(true);
+    setUploadProgress(null);
 
     try {
+      let uploadedImages = null;
+
+      if (imageFiles.length > 0) {
+        // Step 1: get a Cloudinary signature from our backend
+        const sigRes = await projectsAPI.getSignature('smarthub/projects');
+        const sigParams = sigRes.data;
+
+        // Step 2: upload files directly to Cloudinary — bypasses Vercel limit
+        setUploadProgress({ current: 0, total: imageFiles.length, pct: 0 });
+        uploadedImages = await uploadFilesToCloudinary(
+          imageFiles,
+          sigParams,
+          (fileIdx, pct) => setUploadProgress({
+            current: fileIdx + 1,
+            total:   imageFiles.length,
+            pct,
+          })
+        );
+        setUploadProgress(null);
+        console.log(`✅ ${uploadedImages.length} image(s) uploaded to Cloudinary`);
+      }
+
+      // Step 3: send text fields + Cloudinary URLs to our backend as JSON
+      const payload = {
+        ...formData,
+        ...(uploadedImages && {
+          imageUrls:      JSON.stringify(uploadedImages.map(u => u.url)),
+          imagePublicIds: JSON.stringify(uploadedImages.map(u => u.publicId)),
+        }),
+      };
+
       if (editingProject) {
-        await projectsAPI.update(editingProject.id, fd);
+        await projectsAPI.update(editingProject.id, payload);
         showMsg('success', 'Project updated successfully!');
       } else {
-        await projectsAPI.create(fd);
+        if (!uploadedImages) {
+          showMsg('error', 'At least one image is required.');
+          setSubmitting(false);
+          return;
+        }
+        await projectsAPI.create(payload);
         showMsg('success', 'Project created successfully!');
       }
+
       setShowForm(false);
       resetForm();
       fetchProjects();
     } catch (err) {
       console.error('Submit error:', err);
-      showMsg('error', err.response?.data?.message || 'Failed to save project');
+      const msg = err.response?.data?.message || err.message || 'Failed to save project';
+      showMsg('error', msg);
+    } finally {
+      setSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -236,7 +260,7 @@ const AdminProjects = () => {
           </button>
         </motion.div>
 
-        {/* Message banner */}
+        {/* Message */}
         {message && (
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }}
@@ -246,9 +270,7 @@ const AdminProjects = () => {
                 : 'bg-red-100/50 text-red-700 border border-red-300'
             }`}
           >
-            {message.type === 'success'
-              ? <FiCheckCircle className="flex-shrink-0" />
-              : <FiAlertCircle className="flex-shrink-0" />}
+            {message.type === 'success' ? <FiCheckCircle className="flex-shrink-0" /> : <FiAlertCircle className="flex-shrink-0" />}
             <span>{message.text}</span>
           </motion.div>
         )}
@@ -259,11 +281,14 @@ const AdminProjects = () => {
             initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
             className="bg-white rounded-lg shadow-lg p-8"
           >
-            <h2 className="text-2xl font-bold mb-6 text-[#22223B]">
+            <h2 className="text-2xl font-bold mb-2 text-[#22223B]">
               {editingProject ? 'Edit Project' : 'Add New Project'}
             </h2>
+            <p className="text-sm text-gray-500 mb-6 flex items-center gap-1">
+              <FiUploadCloud size={14} />
+              Images upload directly to Cloudinary — no file size limits
+            </p>
 
-            {/* Loading spinner while fetching full project data */}
             {formLoading ? (
               <div className="flex items-center justify-center py-16">
                 <div className="animate-spin rounded-full h-10 w-10 border-4 border-[#0057FF] border-t-transparent" />
@@ -321,65 +346,38 @@ const AdminProjects = () => {
                     className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
                 </div>
 
-                {/* Compression settings */}
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                  <div className="flex items-center gap-3 mb-3">
-                    <input type="checkbox" id="compressionEnabled"
-                      checked={compressionSettings.enabled}
-                      onChange={(e) => setCompressionSettings((p) => ({ ...p, enabled: e.target.checked }))}
-                      className="w-4 h-4 cursor-pointer" />
-                    <label htmlFor="compressionEnabled" className="cursor-pointer font-semibold text-[#22223B]">
-                      🎨 Compress images to WebP
-                    </label>
-                  </div>
-                  {compressionSettings.enabled && (
-                    <div className="ml-7 space-y-3 text-sm text-gray-700">
-                      <div className="flex items-center gap-3">
-                        <input type="checkbox" id="losslessMode"
-                          checked={compressionSettings.lossless}
-                          onChange={(e) => setCompressionSettings((p) => ({
-                            ...p, lossless: e.target.checked,
-                            quality: e.target.checked ? 1 : 0.85,
-                          }))}
-                          className="w-4 h-4 cursor-pointer" />
-                        <label htmlFor="losslessMode" className="cursor-pointer">
-                          Lossless (best quality, ~30% smaller)
-                        </label>
-                      </div>
-                      {!compressionSettings.lossless && (
-                        <div className="ml-7">
-                          <label className="block mb-1">Quality: {(compressionSettings.quality * 100).toFixed(0)}%</label>
-                          <input type="range" min="50" max="95" step="5"
-                            value={compressionSettings.quality * 100}
-                            onChange={(e) => setCompressionSettings((p) => ({ ...p, quality: parseInt(e.target.value) / 100 }))}
-                            className="w-full" />
-                        </div>
-                      )}
-                      <p className="text-xs text-blue-700">💡 Images are compressed in-browser before upload. Max 1600px.</p>
-                    </div>
-                  )}
-                </div>
+                <input type="url" name="link" placeholder="Live project URL (optional)"
+                  value={formData.link} onChange={handleChange}
+                  className="w-full px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0057FF]" />
 
                 {/* Image upload */}
-                <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
-                  <FiImage className="mx-auto mb-2 text-gray-400" size={32} />
-                  <input type="file" multiple accept="image/*"
-                    onChange={handleImageChange} className="hidden" id="images" />
-                  <label htmlFor="images" className="cursor-pointer text-[#0057FF] font-semibold hover:underline">
-                    Click to upload images
-                  </label>
-                  <p className="text-sm text-gray-500 mt-1">
-                    {editingProject
-                      ? 'Upload new images to replace existing ones (leave empty to keep current images)'
-                      : compressionSettings.enabled ? 'WebP compressed — up to 10 MB each' : 'Original files — up to 10 MB each'}
-                  </p>
+                <div className="border-2 border-dashed border-gray-300 rounded-lg p-6">
+                  <div className="text-center mb-4">
+                    <FiImage className="mx-auto mb-2 text-gray-400" size={32} />
+                    <input type="file" multiple accept="image/*"
+                      onChange={handleImageChange} className="hidden" id="images" />
+                    <label htmlFor="images" className="cursor-pointer text-[#0057FF] font-semibold hover:underline">
+                      Select images
+                    </label>
+                    <p className="text-sm text-gray-500 mt-1">
+                      {editingProject
+                        ? 'Select new images to replace all existing ones (leave empty to keep current images)'
+                        : 'Upload any number of images — compressed to WebP 85% quality before upload'}
+                    </p>
+                    <p className="text-xs text-green-600 mt-1 flex items-center justify-center gap-1">
+                      <FiUploadCloud size={12} /> Direct-to-Cloudinary upload — no Vercel size limit
+                    </p>
+                  </div>
 
-                  {formData.images.length > 0 && (
-                    <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {formData.images.map((file, i) => (
+                  {imageFiles.length > 0 && (
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                      {imageFiles.map((file, i) => (
                         <div key={i} className="relative group">
-                          <img src={URL.createObjectURL(file)} alt="Preview"
+                          <img src={URL.createObjectURL(file)} alt={`Preview ${i + 1}`}
                             className="w-full h-24 object-cover rounded-lg" />
+                          <div className="absolute top-1 right-1 text-xs bg-black/60 text-white px-1 rounded">
+                            {(file.size / 1024).toFixed(0)}KB
+                          </div>
                           <button type="button" onClick={() => removeImage(i)}
                             className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center rounded-lg transition-opacity">
                             <FiTrash2 className="text-white" />
@@ -390,15 +388,33 @@ const AdminProjects = () => {
                   )}
                 </div>
 
+                {/* Upload progress */}
+                {uploadProgress && (
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                    <div className="flex justify-between text-sm text-blue-700 mb-2">
+                      <span>Uploading image {uploadProgress.current} of {uploadProgress.total} to Cloudinary…</span>
+                      <span>{uploadProgress.pct}%</span>
+                    </div>
+                    <div className="w-full bg-blue-200 rounded-full h-2">
+                      <div
+                        className="bg-[#0057FF] h-2 rounded-full transition-all duration-300"
+                        style={{ width: `${uploadProgress.pct}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex gap-4 justify-end">
                   <button type="button"
                     onClick={() => { setShowForm(false); resetForm(); }}
-                    className="px-6 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition-colors">
+                    disabled={submitting}
+                    className="px-6 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition-colors disabled:opacity-50">
                     Cancel
                   </button>
-                  <button type="submit"
-                    className="px-6 py-2 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all">
-                    {editingProject ? 'Update Project' : 'Create Project'}
+                  <button type="submit" disabled={submitting}
+                    className="px-6 py-2 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all disabled:opacity-60 flex items-center gap-2">
+                    {submitting && <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />}
+                    {submitting ? (uploadProgress ? 'Uploading…' : 'Saving…') : editingProject ? 'Update Project' : 'Create Project'}
                   </button>
                 </div>
               </form>
@@ -412,44 +428,33 @@ const AdminProjects = () => {
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-[#0057FF] border-t-transparent" />
           </div>
         ) : projects.length > 0 ? (
-          <motion.div
-            initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}
-            className="grid gap-4"
-          >
+          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="grid gap-4">
             {projects.map((project) => (
               <div key={project._id}
                 className="bg-white rounded-lg shadow p-4 flex items-center justify-between hover:shadow-lg transition-shadow">
                 <div className="flex items-center gap-4 flex-1">
                   {project.image && (
-                    <img
-                      src={resolveImageUrl(project.image)}
-                      alt={project.title}
+                    <img src={resolveImageUrl(project.image)} alt={project.title}
                       className="w-16 h-16 object-cover rounded-lg flex-shrink-0"
-                      onError={(e) => { e.target.src = '/images/placeholder.jpg'; }}
-                    />
+                      onError={(e) => { e.target.src = '/images/placeholder.jpg'; }} />
                   )}
                   <div className="flex-1 min-w-0">
                     <h3 className="font-bold text-[#22223B] truncate">{project.title}</h3>
                     <p className="text-sm text-gray-600">{project.client} • {project.year}</p>
                     <div className="flex flex-wrap gap-1 mt-1">
                       {(project.tags || []).slice(0, 3).map((tag, i) => (
-                        <span key={i} className="text-xs bg-[#0057FF]/20 text-[#0057FF] px-2 py-0.5 rounded">
-                          {tag}
-                        </span>
+                        <span key={i} className="text-xs bg-[#0057FF]/20 text-[#0057FF] px-2 py-0.5 rounded">{tag}</span>
                       ))}
                     </div>
                   </div>
                 </div>
-
                 <div className="flex gap-2 ml-4">
                   <button onClick={() => handleEdit(project)}
-                    className="p-2 text-[#0057FF] hover:bg-blue-50 rounded-lg transition-colors"
-                    title="Edit project">
+                    className="p-2 text-[#0057FF] hover:bg-blue-50 rounded-lg transition-colors" title="Edit">
                     <FiEdit2 />
                   </button>
                   <button onClick={() => handleDelete(project.id)}
-                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                    title="Delete project">
+                    className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Delete">
                     <FiTrash2 />
                   </button>
                 </div>
@@ -460,8 +465,7 @@ const AdminProjects = () => {
           <div className="text-center py-12 bg-white rounded-lg">
             <FiImage className="mx-auto mb-4 text-gray-400" size={48} />
             <p className="text-gray-600 font-semibold mb-4">No projects yet</p>
-            <button
-              onClick={() => { resetForm(); setShowForm(true); }}
+            <button onClick={() => { resetForm(); setShowForm(true); }}
               className="px-6 py-2 bg-[#0057FF] text-white rounded-lg hover:shadow-lg transition-all">
               Create Your First Project
             </button>

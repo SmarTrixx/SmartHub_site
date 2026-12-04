@@ -3,9 +3,17 @@ import { body, validationResult } from 'express-validator';
 import Profile from '../models/Profile.js';
 import { auth } from '../middleware/auth.js';
 import upload, { uploadFileToCloudinary } from '../middleware/upload.js';
-import { deleteFromCloudinary } from '../utils/cloudinary.js';
+import { deleteFromCloudinary, generateUploadSignature, getPublicIdFromUrl } from '../utils/cloudinary.js';
 
 const router = express.Router();
+
+// ---------------------------------------------------------------------------
+// GET /api/profile/sign-upload — generate a Cloudinary signature for direct upload
+// ---------------------------------------------------------------------------
+router.get('/sign-upload', auth, (req, res) => {
+  const folder = req.query.folder || 'smarthub/avatars';
+  return res.json(generateUploadSignature(folder));
+});
 
 // ---------------------------------------------------------------------------
 // GET /api/profile — public
@@ -84,16 +92,17 @@ router.put(
       // ── Avatar ────────────────────────────────────────────────────────────
       const avatarFile = req.files?.find((f) => f.fieldname === 'avatar');
       if (avatarFile) {
-        // Delete the old avatar from Cloudinary if one exists
-        if (profile.avatarPublicId) {
-          await deleteFromCloudinary(profile.avatarPublicId);
-        }
-
-        console.log('⬆️  Uploading avatar to Cloudinary…');
-        const result = await uploadFileToCloudinary(avatarFile, 'smarthub/avatars');
-        profile.avatar          = result.url;
-        profile.avatarPublicId  = result.publicId;
+        if (profile.avatarPublicId) await deleteFromCloudinary(profile.avatarPublicId);
+        const result        = await uploadFileToCloudinary(avatarFile, 'smarthub/avatars');
+        profile.avatar      = result.url;
+        profile.avatarPublicId = result.publicId;
         console.log('✅ Avatar uploaded to Cloudinary:', result.url);
+      } else if (req.body.avatarUrl) {
+        // Direct-upload path: browser uploaded to Cloudinary, sent us the URL
+        if (profile.avatarPublicId) await deleteFromCloudinary(profile.avatarPublicId);
+        profile.avatar         = req.body.avatarUrl;
+        profile.avatarPublicId = req.body.avatarPublicId || getPublicIdFromUrl(req.body.avatarUrl);
+        console.log('✅ Avatar URL saved from direct upload:', profile.avatar);
       }
 
       // ── Social links ──────────────────────────────────────────────────────
@@ -127,17 +136,19 @@ router.put(
           console.log(`[Team Update] Member ${idx} (${member.name}): avatar file ${teamAvatarFile ? 'found' : 'not found'}`);
 
           if (teamAvatarFile) {
-            // Delete the old team member avatar if we have a publicId saved
             const oldMember = profile.team?.[idx];
-            if (oldMember?.avatarPublicId) {
-              await deleteFromCloudinary(oldMember.avatarPublicId);
-            }
-
-            console.log(`⬆️  Uploading team avatar ${idx} to Cloudinary…`);
-            const result = await uploadFileToCloudinary(teamAvatarFile, 'smarthub/team');
+            if (oldMember?.avatarPublicId) await deleteFromCloudinary(oldMember.avatarPublicId);
+            const result           = await uploadFileToCloudinary(teamAvatarFile, 'smarthub/team');
             member.avatar          = result.url;
             member.avatarPublicId  = result.publicId;
             console.log(`✅ Team member ${idx} avatar uploaded:`, result.url);
+          } else if (member.avatarUrl) {
+            // Direct-upload path
+            const oldMember = profile.team?.[idx];
+            if (oldMember?.avatarPublicId) await deleteFromCloudinary(oldMember.avatarPublicId);
+            member.avatar         = member.avatarUrl;
+            member.avatarPublicId = member.avatarPublicId || getPublicIdFromUrl(member.avatarUrl);
+            delete member.avatarUrl;
           } else if (profile.team?.[idx]?.avatar) {
             // Preserve the existing avatar and publicId if no new file provided
             member.avatar         = profile.team[idx].avatar;

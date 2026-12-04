@@ -62,16 +62,21 @@ export const authAPI = {
 };
 
 export const projectsAPI = {
-  getAll:  (params)              => api.get('/projects', { params }),
-  getById: (projectId)           => api.get(`/projects/${projectId}`),
-  create:  (formData)            => api.post('/projects', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
-  update:  (projectId, formData) => api.put(`/projects/${projectId}`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
-  delete:  (projectId)           => api.delete(`/projects/${projectId}`),
+  getAll:      (params)              => api.get('/projects', { params }),
+  getById:     (projectId)           => api.get(`/projects/${projectId}`),
+  getSignature:(folder)              => api.get('/projects/sign-upload', { params: { folder } }),
+  create:      (data)                => api.post('/projects', data, { headers: { 'Content-Type': 'application/json' } }),
+  createForm:  (formData)            => api.post('/projects', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  update:      (projectId, data)     => api.put(`/projects/${projectId}`, data, { headers: { 'Content-Type': 'application/json' } }),
+  updateForm:  (projectId, formData) => api.put(`/projects/${projectId}`, formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  delete:      (projectId)           => api.delete(`/projects/${projectId}`),
 };
 
 export const profileAPI = {
-  get:    ()         => api.get('/profile'),
-  update: (formData) => api.put('/profile', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  get:          ()         => api.get('/profile'),
+  getSignature: (folder)   => api.get('/profile/sign-upload', { params: { folder } }),
+  update:       (formData) => api.put('/profile', formData, { headers: { 'Content-Type': 'multipart/form-data' } }),
+  updateJson:   (data)     => api.put('/profile', data, { headers: { 'Content-Type': 'application/json' } }),
 };
 
 export const servicesAPI = {
