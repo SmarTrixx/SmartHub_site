@@ -58,47 +58,46 @@ if (process.env.NODE_ENV !== 'production' && fs.existsSync(path.join(__dirname, 
 // ---------------------------------------------------------------------------
 // MongoDB — cached-connection pattern for Vercel serverless
 // ---------------------------------------------------------------------------
-// On a cold start the Lambda module initialises fresh. We store the
-// connection promise on the global `mongoose` object so it is reused
-// across invocations of the same warm Lambda instance.
-// Every request awaits `ensureDB()` with a timeout — no instant 503,
-// no 10-second poll loop.
+// `_connectionPromise` must live on `global`, NOT as a module-level variable.
+// Vercel reuses the same Node.js process (and therefore `global`) across warm
+// invocations of the same Lambda container, but each import of this module
+// creates a fresh module scope — so a module-level variable is reset on every
+// cold start AND on every re-import, which is why every request was
+// reconnecting even on warm containers.
 // ---------------------------------------------------------------------------
 const MONGO_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/smarthub';
 const MONGO_OPTS = {
-  serverSelectionTimeoutMS: 15000,  // how long to wait for Atlas to respond
+  serverSelectionTimeoutMS: 15000,
   socketTimeoutMS:          45000,
   connectTimeoutMS:         15000,
   maxPoolSize:              10,
-  minPoolSize:              1,      // keep one connection alive between requests
-  maxIdleTimeMS:            60000,
+  minPoolSize:              1,
+  maxIdleTimeMS:            120000, // keep idle connections alive longer
   family:                   4,
   retryWrites:              true,
   w:                        'majority',
 };
 
-// Reuse the connection promise across Lambda invocations
-let _connectionPromise = null;
-
 const connectDB = () => {
-  if (_connectionPromise) return _connectionPromise;
+  // Use global to survive across warm Lambda invocations
+  if (global._mongoPromise) return global._mongoPromise;
 
-  _connectionPromise = mongoose
+  global._mongoPromise = mongoose
     .connect(MONGO_URI, MONGO_OPTS)
     .then(() => {
       console.log(`✅ MongoDB connected — ${mongoose.connection.name}@${mongoose.connection.host}`);
     })
     .catch((err) => {
       console.error('❌ MongoDB connection failed:', err.message);
-      _connectionPromise = null; // allow retry on next request
+      global._mongoPromise = null; // allow retry on next request
       throw err;
     });
 
-  return _connectionPromise;
+  return global._mongoPromise;
 };
 
-mongoose.connection.on('error',        (err) => console.error('❌ MongoDB error:', err.message));
-mongoose.connection.on('disconnected', ()    => { console.warn('⚠️  MongoDB disconnected'); _connectionPromise = null; });
+mongoose.connection.on('error',        (err) => { console.error('❌ MongoDB error:', err.message); global._mongoPromise = null; });
+mongoose.connection.on('disconnected', ()    => { console.warn('⚠️  MongoDB disconnected');        global._mongoPromise = null; });
 mongoose.connection.on('reconnected',  ()    => console.log('✅ MongoDB reconnected'));
 
 // DB-ready middleware — awaits connection on every request.
