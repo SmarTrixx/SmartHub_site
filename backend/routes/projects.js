@@ -119,8 +119,9 @@ Return ONLY valid JSON. No markdown, no explanation.`;
 
   // ── Google Gemini 2.0 Flash ──────────────────────────────────────────────
   const analyseWithGemini = async () => {
-    const { GoogleGenAI } = await import('@google/genai');
-    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const { GoogleGenerativeAI } = await import('@google/generative-ai');
+    const genAI = new GoogleGenerativeAI(geminiKey);
+    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
 
     // Fetch the image and convert to base64 so we can inline it
     const imgResponse = await fetch(imageUrl);
@@ -129,20 +130,15 @@ Return ONLY valid JSON. No markdown, no explanation.`;
     const base64      = Buffer.from(arrayBuffer).toString('base64');
     const mimeType    = imgResponse.headers.get('content-type') || 'image/jpeg';
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.0-flash',
-      contents: [{
-        parts: [
-          { text: PROMPT },
-          { inlineData: { mimeType, data: base64 } },
-        ],
-      }],
-    });
+    const result = await model.generateContent([
+      PROMPT,
+      { inlineData: { mimeType, data: base64 } },
+    ]);
 
-    const raw    = response.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    const result = parseAiResponse(raw);
-    result.provider = 'gemini';
-    return result;
+    const raw    = result.response.text();
+    const parsed = parseAiResponse(raw);
+    parsed.provider = 'gemini';
+    return parsed;
   };
 
   // ── Run with priority: OpenAI → Gemini ───────────────────────────────────
