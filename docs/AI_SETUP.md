@@ -10,7 +10,7 @@ Two providers are supported. You only need **one** — Gemini is free and recomm
 
 | Provider | Model | Cost | Best for |
 |---|---|---|---|
-| **Google Gemini** | Gemini 1.5 Flash | **Free** (generous quota) | Getting started, regular use |
+| **Google Gemini** | Gemini 4 Hydrogen | **Free** (generous quota) | Getting started, regular use |
 | **OpenAI** | GPT-4o | ~$0.003/image | Highest accuracy |
 
 If both keys are set, OpenAI is used first. If OpenAI fails or is not set, Gemini is used automatically.

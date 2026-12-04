@@ -121,11 +121,10 @@ Return ONLY valid JSON. No markdown, no explanation.`;
   // Model names change as Google deprecates versions. We try current names
   // in order and use the first one that succeeds.
   const GEMINI_MODELS = [
-    'gemini-2.0-flash',           // current default (2025)
-    'gemini-2.0-flash-exp',       // experimental channel
-    'gemini-1.5-flash-latest',    // latest 1.5 alias
-    'gemini-1.5-flash-002',       // pinned stable 1.5
-    'gemini-pro-vision',          // legacy fallback (always available)
+    'gemini-4-hydrogen',      // current free-tier multimodal model (2025)
+    'gemini-3.8-flash',       // previous-gen flash
+    'gemini-3.6-flash',       // older flash
+    'gemini-3.5-flash-lite',  // fastest/cheapest
   ];
 
   const analyseWithGemini = async () => {
