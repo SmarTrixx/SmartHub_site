@@ -117,28 +117,47 @@ Return ONLY valid JSON. No markdown, no explanation.`;
     return result;
   };
 
-  // ── Google Gemini 2.0 Flash ──────────────────────────────────────────────
+  // ── Google Gemini Flash ──────────────────────────────────────────────────
+  // Model names change as Google deprecates versions. We try current names
+  // in order and use the first one that succeeds.
+  const GEMINI_MODELS = [
+    'gemini-2.0-flash',           // current default (2025)
+    'gemini-2.0-flash-exp',       // experimental channel
+    'gemini-1.5-flash-latest',    // latest 1.5 alias
+    'gemini-1.5-flash-002',       // pinned stable 1.5
+    'gemini-pro-vision',          // legacy fallback (always available)
+  ];
+
   const analyseWithGemini = async () => {
     const { GoogleGenerativeAI } = await import('@google/generative-ai');
     const genAI = new GoogleGenerativeAI(geminiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
 
-    // Fetch the image and convert to base64 so we can inline it
+    // Fetch the image once — reused across model attempts
     const imgResponse = await fetch(imageUrl);
     if (!imgResponse.ok) throw new Error(`Failed to fetch image for Gemini (${imgResponse.status})`);
     const arrayBuffer = await imgResponse.arrayBuffer();
     const base64      = Buffer.from(arrayBuffer).toString('base64');
     const mimeType    = imgResponse.headers.get('content-type') || 'image/jpeg';
 
-    const result = await model.generateContent([
-      PROMPT,
-      { inlineData: { mimeType, data: base64 } },
-    ]);
-
-    const raw    = result.response.text();
-    const parsed = parseAiResponse(raw);
-    parsed.provider = 'gemini';
-    return parsed;
+    let lastErr;
+    for (const modelName of GEMINI_MODELS) {
+      try {
+        const model  = genAI.getGenerativeModel({ model: modelName });
+        const result = await model.generateContent([
+          PROMPT,
+          { inlineData: { mimeType, data: base64 } },
+        ]);
+        const raw    = result.response.text();
+        const parsed = parseAiResponse(raw);
+        parsed.provider = `gemini (${modelName})`;
+        console.log(`✅ Gemini model used: ${modelName}`);
+        return parsed;
+      } catch (err) {
+        console.warn(`⚠️  Gemini model "${modelName}" failed: ${err.message}`);
+        lastErr = err;
+      }
+    }
+    throw lastErr; // all models failed
   };
 
   // ── Run with priority: OpenAI → Gemini ───────────────────────────────────
