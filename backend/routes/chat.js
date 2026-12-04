@@ -123,9 +123,8 @@ router.post('/', rateLimit, async (req, res) => {
   }
 
   const geminiKey = process.env.GOOGLE_AI_KEY;
-  const openaiKey = process.env.OPENAI_API_KEY;
 
-  if (!geminiKey && !openaiKey) {
+  if (!geminiKey) {
     return res.status(503).json({
       reply: "I'm not quite set up yet — please contact us directly at smarthubzstudio@gmail.com and we'll get back to you shortly!",
     });
@@ -155,13 +154,19 @@ router.post('/', rateLimit, async (req, res) => {
           systemInstruction: systemPrompt,
         });
 
-        // Convert history to Gemini format
-        const geminiHistory = history.slice(0, -1).map(m => ({
-          role:  m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        }));
+        // Gemini requires history to start with a 'user' turn.
+        // Filter out any leading assistant/model turns (e.g. the greeting message)
+        // then convert role names: 'assistant' → 'model'.
+        const allButLast = history.slice(0, -1);
+        const firstUserIdx = allButLast.findIndex(m => m.role === 'user');
+        const safeHistory = firstUserIdx === -1
+          ? []
+          : allButLast.slice(firstUserIdx).map(m => ({
+              role:  m.role === 'assistant' ? 'model' : 'user',
+              parts: [{ text: m.content }],
+            }));
 
-        const chat   = model.startChat({ history: geminiHistory });
+        const chat   = model.startChat({ history: safeHistory });
         const result = await chat.sendMessage(history[history.length - 1].content);
         return result.response.text();
       } catch (err) {
@@ -172,8 +177,10 @@ router.post('/', rateLimit, async (req, res) => {
     throw lastErr;
   };
 
-  // ── OpenAI (fallback) ──────────────────────────────────────────────────
+  // ── OpenAI (fallback, only if no Gemini key) ──────────────────────────
   const replyWithOpenAI = async () => {
+    const openaiKey = process.env.OPENAI_API_KEY;
+    if (!openaiKey) throw new Error('No OpenAI key configured');
     const { default: OpenAI } = await import('openai');
     const openai = new OpenAI({ apiKey: openaiKey });
 
@@ -183,7 +190,7 @@ router.post('/', rateLimit, async (req, res) => {
     ];
 
     const response = await openai.chat.completions.create({
-      model:      'gpt-4o-mini', // cheapest capable model
+      model:      'gpt-4o-mini',
       messages:   oaiMessages,
       max_tokens: 500,
     });
@@ -191,20 +198,25 @@ router.post('/', rateLimit, async (req, res) => {
     return response.choices[0]?.message?.content || '';
   };
 
-  // ── Run with priority: Gemini → OpenAI ────────────────────────────────
+  // ── Run: Gemini primary, OpenAI only as last resort ───────────────────
   try {
     let reply;
 
-    if (geminiKey) {
-      try {
-        reply = await replyWithGemini();
-      } catch (err) {
-        console.warn('Chat: Gemini failed, trying OpenAI:', err.message);
-        if (!openaiKey) throw err;
-        reply = await replyWithOpenAI();
+    try {
+      reply = await replyWithGemini();
+    } catch (err) {
+      console.warn('Chat: all Gemini models failed:', err.message);
+      // Only try OpenAI if Gemini is completely unavailable (not just a bad request)
+      if (process.env.OPENAI_API_KEY) {
+        try {
+          reply = await replyWithOpenAI();
+        } catch (oaiErr) {
+          console.error('Chat: OpenAI also failed:', oaiErr.message);
+          throw oaiErr;
+        }
+      } else {
+        throw err;
       }
-    } else {
-      reply = await replyWithOpenAI();
     }
 
     return res.json({ reply: reply.trim() });
